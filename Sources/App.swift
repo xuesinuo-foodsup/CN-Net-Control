@@ -1,0 +1,355 @@
+import SwiftUI
+import AppKit
+
+@MainActor
+final class Monitor: ObservableObject {
+    static let shared = Monitor()
+    @Published var nodes: [Node] = []
+    @Published var history: [UUID: [Sample]] = [:]
+    @Published var speeds: [UUID: [Sample]] = [:]    // 只含测过速的轮次
+    @Published var busy = false
+    @Published var notice = ""
+    @Published var nextRun: Date?
+    @Published var sizeMB: Int { didSet { UserDefaults.standard.set(sizeMB, forKey: "sizeMB") } }
+    private var cores: [UUID: XrayCore] = [:]
+    private var timer: Timer?
+    private var activity: NSObjectProtocol?
+    private var caffeinate: Process?
+    private var round = 0
+    private var canSave = true
+    static let keep = 60
+
+    init() {
+        let s = UserDefaults.standard.integer(forKey: "sizeMB")
+        sizeMB = s == 0 ? 5 : s
+        signal(SIGPIPE, SIG_IGN)   // 核心意外退出时，写它的标准输入不应拖垮 App
+        Files.prepare(); Files.reapOrphans()
+        do { nodes = try Files.loadNodes() }
+        catch { canSave = false; notice = "节点文件读取失败，本次不会覆盖它：\(Files.nodes.path)" }
+        if canSave {
+            do { _ = try Files.importBundled(into: &nodes) } catch { notice = "导入内置节点失败：\(error.localizedDescription)" }
+        }
+        // 打开程序时默认开启全部监控
+        for i in nodes.indices { nodes[i].enabled = true }
+        save()
+        refreshActivity()
+        let t = Timer(timeInterval: 0.5, repeats: true) { _ in Task { @MainActor in Monitor.shared.tick() } }
+        RunLoop.main.add(t, forMode: .common); timer = t
+    }
+
+    var active: [Node] { nodes.filter(\.enabled) }
+    var dailyGB: Double { Double(active.count * sizeMB) * 1440 / Double(Probe.speedEvery) / 1000 }
+
+    func add(_ text: String) async -> Bool {
+        let links = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        for l in links {
+            do {
+                let v = try VlessLink(l)
+                if nodes.contains(where: { $0.link.components(separatedBy: "#")[0] == l.components(separatedBy: "#")[0] }) {
+                    throw AppError("“\(v.name)” 已经在列表里")
+                }
+                try await Task.detached { try XrayCore.validate(l) }.value
+                var name = v.name, i = 2
+                while nodes.contains(where: { $0.name == name }) { name = "\(v.name)-\(i)"; i += 1 }
+                nodes.append(Node(name: name, link: l)); save(); notice = "已添加 \(name)"
+            } catch { notice = error.localizedDescription; return false }
+        }
+        return !links.isEmpty
+    }
+
+    func set(_ id: UUID, _ on: Bool) {
+        guard let i = nodes.firstIndex(where: { $0.id == id }) else { return }
+        nodes[i].enabled = on
+        if !on { stopCore(id) }
+        nextRun = active.isEmpty ? nil : (on ? Date() : nextRun)
+        save(); refreshActivity()
+    }
+    func setAll(_ on: Bool) { for n in nodes where n.enabled != on { set(n.id, on) } }
+    func remove(_ id: UUID) {
+        set(id, false); nodes.removeAll { $0.id == id }; history[id] = nil; speeds[id] = nil; save()
+    }
+    func shutdown() {
+        for c in cores.values { c.stop() }
+        cores = [:]; writePids(); stopCaffeinate()
+    }
+
+    private func save() {
+        guard canSave else { return }
+        do { try Files.saveNodes(nodes) } catch { notice = "保存节点失败：\(error.localizedDescription)" }
+    }
+    private func stopCore(_ id: UUID) { cores[id]?.stop(); cores[id] = nil; writePids() }
+    private func writePids() {
+        try? cores.values.map { String($0.pid) }.joined(separator: "\n").write(to: Files.pids, atomically: true, encoding: .utf8)
+    }
+    /// 有节点在监控时运行 caffeinate 防止 Mac 休眠（屏幕仍可熄灭），全部停止后关闭；
+    /// 同时避免 App 在后台被降频
+    private func refreshActivity() {
+        if active.isEmpty {
+            if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
+            stopCaffeinate()
+        } else {
+            if activity == nil { activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "代理网络监控") }
+            startCaffeinate()
+        }
+        if nextRun == nil, !active.isEmpty { nextRun = Date() }
+    }
+
+    private func startCaffeinate() {
+        guard caffeinate?.isRunning != true else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+        // -i 防闲置休眠，-s 接电源时防系统休眠，-w 本 App 退出（含崩溃）时它自动结束
+        p.arguments = ["-i", "-s", "-w", String(ProcessInfo.processInfo.processIdentifier)]
+        do { try p.run(); caffeinate = p } catch { notice = "caffeinate 启动失败，Mac 可能会休眠：\(error.localizedDescription)" }
+    }
+    private func stopCaffeinate() { if let p = caffeinate, p.isRunning { p.terminate() }; caffeinate = nil }
+
+    private func tick() {
+        guard !busy, let n = nextRun, Date() >= n, !active.isEmpty else { return }
+        busy = true
+        Task {
+            startCaffeinate()    // 若被外部结束，重新拉起
+            await runRound()
+            busy = false
+            // 对齐到下一个整分钟
+            nextRun = active.isEmpty ? nil : Date(timeIntervalSince1970: (floor(Date().timeIntervalSince1970 / 60) + 1) * 60)
+        }
+    }
+
+    private func bg<T: Sendable>(_ f: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { c in DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: f()) } }
+    }
+
+    private func runRound() async {
+        let start = Date(), up = ProcessInfo.processInfo.systemUptime
+        round += 1
+        var list = active
+        if round % 2 == 0 { list.reverse() }    // 轮换先后，避免总是同一个节点先测
+        let size = sizeMB * 1_000_000
+        let iface = Net.primaryInterface()
+        var out: [UUID: Sample] = [:]
+
+        let local: Double? = await bg {
+            guard let iface else { return nil }
+            return Net.tcpPing("223.5.5.5", 443, iface: iface) ?? Net.tcpPing("119.29.29.29", 80, iface: iface)
+        }
+        for n in list {
+            let v = try? VlessLink(n.link)
+            var s = Sample(); s.time = start; s.node = n.name; s.localMs = local; s.iface = iface ?? ""
+            s.server = v.map { "\($0.host):\($0.port)" } ?? ""
+            guard let iface else { s.status = "local_down"; s.error = "本机没有可用网络"; out[n.id] = s; continue }
+            if let c = cores[n.id], !c.alive || c.interface != iface { stopCore(n.id) }
+            if cores[n.id] == nil {
+                let link = n.link
+                switch await bg({ Result { try XrayCore(link: link, interface: iface) } }) {
+                case .success(let c): cores[n.id] = c; writePids()
+                case .failure(let e): s.status = "fail"; s.error = e.localizedDescription
+                }
+            }
+            out[n.id] = s
+        }
+        // 延迟流量很小，各节点同时测；测速逐个进行，避免互相抢带宽
+        await withTaskGroup(of: (UUID, Sample).self) { g in
+            for n in list {
+                guard let c = cores[n.id], let iface, let base = out[n.id], let v = try? VlessLink(n.link) else { continue }
+                let port = c.port
+                g.addTask { await self.bg {
+                    var s = base
+                    if let ip = Net.resolve(v.host, iface: iface) { s.ip = ip; s.tcpMs = Net.tcpPing(ip, v.port, iface: iface) }
+                    Probe.delay(&s, port: port)
+                    return (n.id, s)
+                } }
+            }
+            for await (id, s) in g { out[id] = s }
+        }
+        let speedNodes = list.filter { Probe.needsSpeed(round: round, tested: speeds[$0.id] != nil) }
+        for n in speedNodes {
+            guard let c = cores[n.id], let base = out[n.id] else { continue }
+            let port = c.port
+            out[n.id] = await bg { var s = base; Probe.speed(&s, port: port, bytes: size); return s }
+        }
+        // 测量途中电脑睡眠过，这一轮数据不可信，丢弃
+        if Date().timeIntervalSince(start) - (ProcessInfo.processInfo.systemUptime - up) > 2 {
+            notice = "测量途中电脑睡眠，已丢弃一轮数据"; return
+        }
+        for n in list {
+            guard var s = out[n.id], nodes.contains(where: { $0.id == n.id && $0.enabled }) else { continue }
+            if s.status == "fail", s.localMs == nil, s.tcpMs == nil { s.status = "local_down" }
+            do { try Files.append(s) } catch { notice = "写日志失败：\(error.localizedDescription)" }
+            history[n.id, default: []].append(s)
+            if history[n.id]!.count > Self.keep { history[n.id]!.removeFirst() }
+            if speedNodes.contains(where: { $0.id == n.id }), s.status != "local_down" {
+                speeds[n.id, default: []].append(s)
+                if speeds[n.id]!.count > Self.keep { speeds[n.id]!.removeFirst() }
+            }
+        }
+    }
+}
+
+// MARK: - 界面
+
+struct Spark: View {
+    let values: [Double?]; let color: Color
+    var body: some View {
+        Canvas { ctx, size in
+            let top = max(values.compactMap { $0 }.max() ?? 1, 0.001) * 1.1
+            let step = size.width / CGFloat(Monitor.keep - 1)
+            let x0 = size.width - CGFloat(values.count - 1) * step
+            var p = Path(), drawing = false
+            for (i, v) in values.enumerated() {
+                let x = x0 + CGFloat(i) * step
+                if let v {
+                    let pt = CGPoint(x: x, y: size.height * (1 - v / top))
+                    if drawing { p.addLine(to: pt) } else { p.move(to: pt); p.addLine(to: CGPoint(x: x + 0.5, y: pt.y)) }
+                    drawing = true
+                } else {
+                    drawing = false
+                    ctx.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(.red.opacity(0.35)))
+                }
+            }
+            ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        }
+        .frame(height: 34)
+    }
+}
+
+struct Metric: View {
+    let title: String, value: String, unit: String, detail: String
+    let values: [Double?]; let color: Color
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value).font(.system(size: 24, weight: .semibold)).monospacedDigit()
+                Text(unit).font(.caption).foregroundStyle(.secondary)
+            }
+            Spark(values: values, color: color)
+            Text(detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct NodeCard: View {
+    @ObservedObject var m: Monitor
+    let node: Node
+    @State private var confirm = false
+
+    private func stats(_ v: [Double]) -> String {
+        guard !v.isEmpty else { return "暂无数据" }
+        return String(format: "平均 %.0f · 最低 %.0f · 最高 %.0f", v.reduce(0, +) / Double(v.count), v.min()!, v.max()!)
+    }
+    var body: some View {
+        let h = m.history[node.id] ?? [], last = h.last, sp = m.speeds[node.id] ?? []
+        let (label, color): (String, Color) = {
+            guard node.enabled else { return ("已停止", .secondary) }
+            switch last?.status {
+            case nil: return ("等待首次结果", .secondary)
+            case "ok": return ("正常", .green)
+            case "partial": return ("部分失败", .orange)
+            case "local_down": return ("本机断网", .orange)
+            default: return ("断连", .red)
+            }
+        }()
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Circle().fill(color).frame(width: 9, height: 9)
+                Text(node.name).font(.headline)
+                Text((try? VlessLink(node.link)).map { "\($0.host):\(String($0.port))" } ?? "").foregroundStyle(.secondary).font(.callout)
+                Text(label).font(.callout).foregroundStyle(color)
+                Spacer()
+                Toggle("监控", isOn: Binding(get: { node.enabled }, set: { m.set(node.id, $0) })).toggleStyle(.switch)
+                Button { confirm = true } label: { Image(systemName: "trash") }.buttonStyle(.borderless).help("删除节点")
+            }
+            HStack(spacing: 24) {
+                Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms",
+                       detail: stats(h.compactMap(\.delayMs)), values: h.map(\.delayMs), color: .blue)
+                Metric(title: "下载速度", value: sp.last?.mbps.map { String(format: "%.1f", $0) } ?? "–", unit: "Mbps",
+                       detail: stats(sp.compactMap(\.mbps)) + (sp.last.map { " · " + $0.time.formatted(date: .omitted, time: .shortened) + " 测" } ?? ""),
+                       values: sp.map(\.mbps), color: .teal)
+            }
+            HStack {
+                Text(last.map { "最近一次 " + $0.time.formatted(date: .omitted, time: .standard) } ?? "还没有测量")
+                if let t = last?.tcpMs { Text(String(format: "· 直连服务器 %.0f ms", t)) }
+                if !h.isEmpty { Text("· 最近 \(h.count) 次成功 \(h.filter { $0.status == "ok" }.count) 次") }
+                if let e = last?.error, !e.isEmpty { Text("· " + e).foregroundStyle(.red).lineLimit(1) }
+            }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+        .confirmationDialog("删除“\(node.name)”？已写入的日志会保留。", isPresented: $confirm) {
+            Button("删除", role: .destructive) { m.remove(node.id) }
+            Button("取消", role: .cancel) {}
+        }
+    }
+}
+
+struct MonitorView: View {
+    @ObservedObject var m: Monitor
+    @State private var link = ""
+    @State private var adding = false
+    private func add() {
+        guard !adding, !link.isEmpty else { return }
+        adding = true
+        Task { if await m.add(link) { link = "" }; adding = false }
+    }
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    TextField("粘贴 vless:// 链接", text: $link).textFieldStyle(.roundedBorder).onSubmit(add)
+                    Button("添加节点", action: add).disabled(link.isEmpty || adding)
+                }
+                if !m.notice.isEmpty { Text(m.notice).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
+            }.padding(16)
+            Divider()
+            if m.nodes.isEmpty {
+                VStack(spacing: 6) {
+                    Text("还没有节点").font(.headline)
+                    Text("在 v2rayN 里右键节点，导出分享链接，粘贴到上面。").foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView { VStack(spacing: 12) { ForEach(m.nodes) { NodeCard(m: m, node: $0) } }.padding(16) }
+            }
+            Divider()
+            HStack(spacing: 12) {
+                Button("全部开启") { m.setAll(true) }.disabled(m.nodes.allSatisfy(\.enabled))
+                Button("全部停止") { m.setAll(false) }.disabled(m.active.isEmpty)
+                Picker("每次测速下载", selection: $m.sizeMB) {
+                    ForEach([1, 2, 5, 10, 25], id: \.self) { Text("\($0) MB").tag($0) }
+                }.fixedSize()
+                Text(m.active.isEmpty ? "未在监控" : (m.busy ? "正在测量…" : "每分钟测延迟，每 \(Probe.speedEvery) 次测速一次") + String(format: "，约 %.1f GB/天", m.dailyGB))
+                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                Spacer()
+                Button("打开日志文件夹") { NSWorkspace.shared.open(Files.logs) }
+            }.padding(12)
+        }
+    }
+}
+
+struct ContentView: View {
+    @ObservedObject var m = Monitor.shared
+    @AppStorage("tab") private var tab = "monitor"
+    var body: some View {
+        Group { if tab == "stats" { StatsView(m: m) } else { MonitorView(m: m) } }
+            .frame(minWidth: 780, minHeight: 480)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Picker("页面", selection: $tab) { Text("监控").tag("monitor"); Text("统计").tag("stats") }
+                        .pickerStyle(.segmented).labelsHidden()
+                }
+            }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+    func applicationWillTerminate(_ n: Notification) { MainActor.assumeIsolated { Monitor.shared.shutdown() } }
+}
+
+@main
+struct ProxyMonitorApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var d
+    var body: some Scene {
+        Window("代理监控", id: "main") { ContentView() }.defaultSize(width: 860, height: 600)
+    }
+}

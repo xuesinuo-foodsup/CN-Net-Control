@@ -1,0 +1,31 @@
+# 代理监控
+
+macOS 桌面客户端：每分钟测一次各 VLESS 节点的延迟，每 20 次测一次下载速度，写入本地 CSV。
+
+- 自带 Xray 核心，每个节点一个独立进程，出站绑定物理网卡，不经过 v2rayN（含 TUN），v2rayN 开关与否都能测。
+- 编译：`./build.sh`，产物在 `build/`；安装：先退出 App，再 `ditto build/代理监控.app ~/Applications/代理监控.app`
+- 内置节点：`./build.sh --with-nodes && ./package.sh`，把本机当前节点（含密钥，明文）放进 App，DMG 文件名带“含节点”，只能发给有权使用的人。每台电脑首次启动时导入一次。
+- 日志：`~/Library/Logs/ProxyMonitor/proxy-日期.csv`（不含节点密钥）
+- 节点：`~/Library/Application Support/ProxyMonitor/nodes.json`（含密钥，仅本人可读，不要外发）
+- 测试：`swiftc -swift-version 5 Sources/Core.swift Sources/Stats.swift tests/main.swift -o /tmp/pmtest && /tmp/pmtest <xray 路径> [nodes.json]`
+
+## 日志字段
+
+| 字段 | 含义 |
+|---|---|
+| status | ok 正常；fail 断连（两个延迟目标都连不上，测速也没成功）；partial 部分失败但仍连通；local_down 本机断网，不应算到节点头上 |
+| local_ms | 本地网络对照：直连国内公共 DNS 的 TCP 握手耗时 |
+| tcp_ms | 本机直连代理服务器的 TCP 握手耗时 |
+| first_ms | 经代理新建连接并完成一次请求 |
+| delay_ms | 经代理在已建连接上的一次请求（对比延迟用这个） |
+| speed_mbps | 经代理从 Cloudflare 下载的平均速度，从收到首字节算起。空白且 error 里没有“测速：”表示这一轮没轮到测速 |
+
+打开 App 时默认开启全部监控。监控期间会运行 `caffeinate -i -s` 防止休眠，全部停止或退出 App 时关闭；合盖仍可能休眠。
+
+电脑睡眠期间没有记录，日志里表现为时间空档。
+
+## 统计口径
+
+- 时间段按自然日，最近 7 天含今天。
+- 延迟次数、测速次数分开计，都不含本机断网。平均值只算成功的测量。
+- 断连：status 为 fail 且没有延迟和速度数据；连续失败算一次，两次失败间隔超过 5 分钟算两次。
