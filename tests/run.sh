@@ -1,0 +1,20 @@
+#!/bin/bash
+# 编译并运行全部测试。需要先在 App 里有两个节点
+set -uo pipefail
+cd "$(dirname "$0")/.."
+umask 077; W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+SRC="$HOME/Library/Application Support/ProxyMonitor/nodes.json"
+cp "${XRAY:-$HOME/Library/Application Support/v2rayN/bin/xray/xray}" "$W/testcore"
+sed -e 's/^@main$//' -e 's/private func tick/func tick/' Sources/App.swift > "$W/App.swift"
+swiftc -swift-version 5 Sources/Core.swift Sources/Stats.swift tests/main.swift -o "$W/unit" & A=$!
+swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 Sources/Core.swift Sources/Stats.swift Sources/StatsView.swift "$W/App.swift" tests/monitor.swift -o "$W/mon" & B=$!
+wait $A && wait $B || { echo "编译失败"; exit 1; }
+run() {
+  local h="$W/$1" s="$W/$1/Library/Application Support/ProxyMonitor"; mkdir -p "$s"; cp "$SRC" "$s/"; touch "$s/bundled-imported"
+  PROXYMONITOR_HOME="$h" "$W/mon" "$W/testcore" "$1" > "$W/$1.out" 2>&1; echo "退出码 $?" >> "$W/$1.out"
+}
+"$W/unit" "$W/testcore" "$SRC" > "$W/unit.out" 2>&1; echo "退出码 $?" >> "$W/unit.out"
+L="caffeinate missing orphan toggle localdrop cadence"
+P=(); for n in $L; do run "$n" & P+=($!); done; wait "${P[@]}"
+for n in unit $L; do echo "== $n"; cat "$W/$n.out"; done | tee "$W/all" | grep -vE "PASS (Xray 接受|拒绝坏链接)"
+if grep -qE "^FAIL|退出码 [1-9]" "$W/all"; then echo "有失败"; exit 1; else echo "全部通过：$(grep -c ^PASS "$W/all") 项"; fi

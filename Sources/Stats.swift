@@ -8,7 +8,7 @@ struct NodeStats: Identifiable, Equatable, Sendable {
     var speedTests = 0       // 测速次数
     var drops = 0            // 断连次数：连续失败只算一次
     var downTests = 0        // 处于断连状态的测量次数，约等于分钟数
-    var localDown = 0        // 本机断网，不计入节点
+    var localDown = 0        // 本机断网或监控程序出错，不计入节点
     var delaySum = 0.0, delayCount = 0
     var speedSum = 0.0, speedCount = 0
     var avgDelay: Double? { delayCount > 0 ? delaySum / Double(delayCount) : nil }
@@ -45,8 +45,9 @@ enum Stats {
                 guard c.count == 14, let t = c[0].first, t.isNumber else { continue }   // 跳过表头和写了一半的行
                 let key = c[1] + "|" + c[2]
                 var s = all[key] ?? NodeStats(node: c[1], server: c[2])
-                // 本机断网、核心没启动都不是节点的问题；也不打断或增加断连
-                if c[4] == "local_down" || c[13].hasPrefix("Xray 核心") { s.localDown += 1; all[key] = s; continue }
+                // 本机断网、监控程序出错都不是节点的问题；也不打断或增加断连。
+                // 1.2 及以前把程序出错也记成 fail，特征是 error 里没有“延迟：”
+                if c[4] == "local_down" || c[4] == "app_error" || (c[4] == "fail" && !c[13].contains("延迟：")) { s.localDown += 1; all[key] = s; continue }
                 s.tests += 1
                 let delay = Double(c[8]), speed = Double(c[9])
                 if let delay { s.delaySum += delay; s.delayCount += 1 }

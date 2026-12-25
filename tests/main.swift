@@ -21,9 +21,12 @@ for l in ["vmess://abc", "vless://@a.com:443", "vless://\(u)@a.com", "vless://\(
 var q = Sample(); q.node = "a,\"b"; check("CSV 转义", q.csv.contains("\"a,\"\"b\""))
 check("CSV 列数", Sample.header.split(separator: ",").count == 14)
 
-let due = (1...61).filter { Probe.needsSpeed(round: $0, tested: true) }
-check("每 20 轮测速一次", due == [1, 21, 41, 61], "\(due)")
-check("新节点先补测", Probe.needsSpeed(round: 7, tested: false))
+check("测速时机", Probe.needsSpeed(since: 20, tested: true) && !Probe.needsSpeed(since: 19, tested: true) && Probe.needsSpeed(since: 3, tested: false))
+let d1 = Probe.parseDelay([["0", "204", "0.4", "1"], ["0", "204", "0.09", "0"]]), d2 = Probe.parseDelay([["28", "000", "6.0", "1"], ["0", "204", "0.38", "1"]])
+check("延迟只取复用连接的那次", d1.first == 400 && d1.reused == 90 && d2.first == 380 && d2.reused == nil)
+check("VPN 成为主网卡时改用物理网卡", Net.pickInterface(primary: "utun4", online: ["utun4", "en0"]) == "en0"
+    && Net.pickInterface(primary: "en7", online: ["en0", "en7"]) == "en7" && Net.pickInterface(primary: nil, online: []) == nil)
+check("提示不支持的参数", try VlessLink("vless://\(u)@a.com:443?type=tcp&allowInsecure=1&ech=x&insecure=0").ignored == ["allowInsecure", "ech"])
 // 统计
 do {
     let d = FileManager.default.temporaryDirectory.appendingPathComponent("pm-\(UUID().uuidString)")
@@ -35,7 +38,7 @@ do {
         var out = "\u{FEFF}" + Sample.header + "\n"
         for (min, st, ms, sp) in rows {
             var s = Sample(); s.time = base.addingTimeInterval(Double(min) * 60); s.node = "a,\"b"; s.server = "h:1"
-            s.status = st; s.delayMs = ms; s.mbps = sp; if st == "ok", sp == nil, ms == 1 { s.delayMs = 200 }; if st == "partial" { s.error = "延迟：超时，备用目标正常" }; out += s.csv + "\n"
+            s.status = st; s.delayMs = ms; s.mbps = sp; if st == "ok", sp == nil, ms == 1 { s.delayMs = 200 }; if st == "fail" { s.error = "延迟：超时" }; if st == "old_error" { s.status = "fail"; s.error = "The file doesn’t exist." }; if st == "partial" { s.error = "延迟：超时，备用目标正常" }; out += s.csv + "\n"
         }
         try (out + "2026-03-1").write(to: d.appendingPathComponent("proxy-\(Stats.dayString(base)).csv"), atomically: true, encoding: .utf8)
     }
@@ -43,7 +46,8 @@ do {
     try file(-6, [(0, "ok", 100, 50), (1, "fail", nil, nil), (2, "fail", nil, nil), (3, "ok", 200, 30),   // 断连 1
                   (4, "fail", nil, 40), (5, "fail", 300, nil),                                           // 只坏一项，不算断连
                   (6, "local_down", nil, nil), (7, "fail", nil, nil), (600, "fail", nil, nil),           // 断连 2、3
-                  (601, "ok", 1, nil), (602, "partial", nil, nil)])                                       // 没轮到测速；备用目标正常，不算断连
+                  (601, "ok", 1, nil), (602, "partial", nil, nil),
+                  (603, "app_error", nil, nil), (604, "old_error", nil, nil)])                                       // 没轮到测速；备用目标正常，不算断连
     try file(0, [(0, "ok", 200, 40)])
     let p = Stats.lastDays(7, now: day)
     let r = try Stats.load(from: p.0, to: p.1, dir: d)
@@ -51,7 +55,7 @@ do {
     check("统计：节点名和 7 天边界", r.count == 1 && s?.node == "a,\"b" && s?.tests == 11, "\(s?.tests ?? -1)")
     check("统计：平均值", s?.avgDelay == 200 && s?.avgSpeed == 40)
     check("统计：测速次数不含未测速的轮次", s?.speedTests == 4, "\(s?.speedTests ?? -1)")
-    check("统计：断连", s?.drops == 3 && s?.downTests == 4 && s?.localDown == 1, "\(s?.drops ?? -1)")
+    check("统计：断连", s?.drops == 3 && s?.downTests == 4 && s?.localDown == 3, "\(s?.drops ?? -1)")
     check("统计：单日与空区间", try Stats.load(from: day, to: day, dir: d).first?.tests == 1
         && Stats.load(from: day.addingTimeInterval(864000), to: day.addingTimeInterval(964000), dir: d).isEmpty)
     // 30 天 × 每分钟的耗时

@@ -33,6 +33,13 @@ struct VlessLink {
         name = n.isEmpty ? h : n
     }
 
+    private static let known: Set<String> = ["type", "headerType", "path", "host", "serviceName", "mode", "authority", "extra", "security",
+                                             "sni", "alpn", "fp", "pbk", "sid", "spx", "encryption", "flow"]
+    /// 链接里有值、但本程序不认识的参数（关闭状态的开关不算）
+    var ignored: [String] {
+        q.filter { !Self.known.contains($0.key) && !["", "0", "false", "none"].contains($0.value.lowercased()) }.keys.sorted()
+    }
+
     private func v(_ k: String) -> String? { let x = q[k]; return (x ?? "").isEmpty ? nil : x }
 
     /// 生成只含这个节点的 Xray 配置。所有出站都绑定物理网卡，不经过 v2rayN 的 TUN。
@@ -101,12 +108,25 @@ struct VlessLink {
 enum Net {
     static let dnsServers = ["119.29.29.29", "223.5.5.5", "1.1.1.1"]
 
-    /// 系统当前的主网卡（TUN 不会出现在这里）
+    /// 当前使用的物理网卡。v2rayN 的 TUN 不会成为主网卡，但其他 VPN 会，这时改选系统网络顺序里第一块联网的物理网卡
     static func primaryInterface() -> String? {
-        guard let s = SCDynamicStoreCreate(nil, "ProxyMonitor" as CFString, nil, nil),
-              let d = SCDynamicStoreCopyValue(s, "State:/Network/Global/IPv4" as CFString) as? [String: Any]
-        else { return nil }
-        return d["PrimaryInterface"] as? String
+        guard let s = SCDynamicStoreCreate(nil, "ProxyMonitor" as CFString, nil, nil) else { return nil }
+        func value(_ k: String) -> [String: Any]? { SCDynamicStoreCopyValue(s, k as CFString) as? [String: Any] }
+        let order = value("Setup:/Network/Global/IPv4")?["ServiceOrder"] as? [String] ?? []
+        let online = order.compactMap { id -> String? in
+            guard let d = value("State:/Network/Service/\(id)/IPv4"), d["Router"] != nil else { return nil }
+            return d["InterfaceName"] as? String
+        }
+        return pickInterface(primary: value("State:/Network/Global/IPv4")?["PrimaryInterface"] as? String, online: online)
+    }
+    static func pickInterface(primary: String?, online: [String]) -> String? {
+        if let p = primary, p.hasPrefix("en") { return p }
+        return online.first { $0.hasPrefix("en") } ?? primary
+    }
+
+    /// 本地网络对照：能否直连国内公共 DNS。写成变量是为了测试时模拟断网
+    nonisolated(unsafe) static var localCheck: @Sendable (String) -> Double? = { iface in
+        tcpPing("223.5.5.5", 443, iface: iface) ?? tcpPing("119.29.29.29", 80, iface: iface)
     }
 
     static func freePort() -> Int? {
@@ -208,6 +228,20 @@ final class XrayCore {
     static var binary = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/proxymonitor-core")
     let port: Int, interface: String, link: String
     private let proc = Process()
+
+    // 登记所有核心进程：退出时连同“正在启动、还没交给 Monitor”的一起结束
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var live: [Int32: Process] = [:]
+    nonisolated(unsafe) private static var closed = false
+    private static func savePids() {   // 调用时须持有锁
+        try? live.keys.map(String.init).joined(separator: "\n").write(to: Files.pids, atomically: true, encoding: .utf8)
+    }
+    static func stopAll() {
+        lock.lock(); defer { lock.unlock() }
+        closed = true
+        for p in live.values where p.isRunning { p.terminate() }
+        live = [:]; savePids()
+    }
     var alive: Bool { proc.isRunning }
     var pid: Int32 { proc.processIdentifier }
 
@@ -222,17 +256,26 @@ final class XrayCore {
         proc.standardInput = stdin
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
-        try proc.run()
-        try stdin.fileHandleForWriting.write(contentsOf: cfg)
-        try stdin.fileHandleForWriting.close()
+        try Self.lock.withLock {
+            guard !Self.closed else { throw AppError("程序正在退出") }
+            try proc.run()
+            Self.live[proc.processIdentifier] = proc; Self.savePids()
+        }
+        do {
+            try stdin.fileHandleForWriting.write(contentsOf: cfg)
+            try stdin.fileHandleForWriting.close()
+        } catch { stop(); throw error }
         for _ in 0..<50 {
-            if !proc.isRunning { throw AppError("Xray 核心启动失败") }
+            if !proc.isRunning { stop(); throw AppError("Xray 核心启动失败") }
             if Net.tcpPing("127.0.0.1", p, iface: nil, timeoutMs: 200) != nil { return }
             usleep(100_000)
         }
         stop(); throw AppError("Xray 核心启动超时")
     }
-    func stop() { if proc.isRunning { proc.terminate() } }
+    func stop() {
+        if proc.isRunning { proc.terminate() }
+        Self.lock.withLock { Self.live[proc.processIdentifier] = nil; Self.savePids() }
+    }
 
     static func validate(_ link: String) throws {
         let cfg = try VlessLink(link).xrayConfig(socksPort: 10000, interface: Net.primaryInterface() ?? "en0")
@@ -256,7 +299,7 @@ struct Sample: Identifiable {
     let id = UUID()
     var time = Date()
     var node = "", server = "", ip = "", iface = ""
-    var status = "ok"            // ok / partial 部分失败但仍连通 / fail 断连 / local_down 本机断网
+    var status = "ok"            // ok / partial 部分失败但仍连通 / fail 断连 / local_down 本机断网 / app_error 监控程序自身出错
     var localMs: Double?         // 本地网络对照：直连国内公共 DNS 的握手耗时
     var tcpMs: Double?           // 本机直连代理服务器的握手耗时
     var firstMs: Double?         // 新建连接完成一次请求
@@ -283,8 +326,8 @@ enum Probe {
     static let backupURL = "https://cp.cloudflare.com/generate_204"
     /// 每测这么多次延迟，测一次速度
     static let speedEvery = 20
-    /// round 从 1 开始。所有节点在同一轮测速，便于对比；刚开启、还没测过速的节点先补测一次
-    static func needsSpeed(round: Int, tested: Bool) -> Bool { !tested || (round - 1) % speedEvery == 0 }
+    /// since：距上次测速的有效轮数。所有节点在同一轮测速，便于对比；还没测过速的节点先补测一次
+    static func needsSpeed(since: Int, tested: Bool) -> Bool { !tested || since >= speedEvery }
     static func speedURL(_ bytes: Int) -> String { "https://speed.cloudflare.com/__down?bytes=\(bytes)" }
 
     private static func curl(port: Int, timeout: Int, format: String, urls: [String]) -> (code: Int32, lines: [[String]]) {
@@ -311,15 +354,27 @@ enum Probe {
         }
     }
 
+    private static let delayFormat = "%{exitcode} %{http_code} %{time_total} %{num_connects}"
+    /// 按是否新建连接区分两种耗时。第一次失败时第二次会重新建连，不能当作往返延迟
+    static func parseDelay(_ lines: [[String]]) -> (first: Double?, reused: Double?) {
+        var first: Double?, reused: Double?
+        for l in lines where l.count == 4 && l[0] == "0" && l[1] == "204" {
+            guard let t = Double(l[2]) else { continue }
+            if l[3] == "0" { reused = reused ?? t * 1000 } else { first = first ?? t * 1000 }
+        }
+        return (first, reused)
+    }
+
     static func delay(_ s: inout Sample, port: Int) {
         // 同一条连接请求两次：第一次含建连，第二次只算往返，与 v2rayN 的“真连接延迟”口径接近
-        let r = curl(port: port, timeout: 6, format: "%{exitcode} %{http_code} %{time_total}", urls: [delayURL, delayURL])
-        func ms(_ i: Int) -> Double? {
-            guard r.lines.count > i, r.lines[i].count == 3, r.lines[i][0] == "0", r.lines[i][1] == "204" else { return nil }
-            return Double(r.lines[i][2]).map { $0 * 1000 }
+        var r = curl(port: port, timeout: 6, format: delayFormat, urls: [delayURL, delayURL])
+        (s.firstMs, s.delayMs) = parseDelay(r.lines)
+        if s.firstMs != nil, s.delayMs == nil {   // 能连上，但没有复用到连接，再测一次
+            r = curl(port: port, timeout: 6, format: delayFormat, urls: [delayURL, delayURL])
+            s.delayMs = parseDelay(r.lines).reused
         }
-        s.firstMs = ms(0); s.delayMs = ms(1)
         if s.delayMs == nil {
+            if s.firstMs != nil { s.status = "partial"; s.error = "延迟：连接不稳定，没有得到有效值"; return }
             s.error = "延迟：" + reason(r.code, http: r.lines.last?.dropFirst().first ?? "000")
             // 换一个目标再试，避免把 Google 自己的问题当成节点断连
             let b = curl(port: port, timeout: 6, format: "%{exitcode} %{http_code}", urls: [backupURL])

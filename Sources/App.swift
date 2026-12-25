@@ -8,7 +8,19 @@ final class Monitor: ObservableObject {
     @Published var history: [UUID: [Sample]] = [:]
     @Published var speeds: [UUID: [Sample]] = [:]    // 只含测过速的轮次
     @Published var busy = false
-    @Published var notice = ""
+    /// 提示 15 秒后自动消失；init 里设置的不触发 didSet，会一直显示
+    @Published var notice = "" {
+        didSet {
+            noticeID += 1
+            guard !notice.isEmpty else { return }
+            let id = noticeID
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                if let self, self.noticeID == id { self.notice = "" }
+            }
+        }
+    }
+    private var noticeID = 0
     @Published var nextRun: Date?
     @Published var sizeMB: Int { didSet { UserDefaults.standard.set(sizeMB, forKey: "sizeMB") } }
     private var cores: [UUID: XrayCore] = [:]
@@ -16,6 +28,8 @@ final class Monitor: ObservableObject {
     private var activity: NSObjectProtocol?
     private var caffeinate: Process?
     private var round = 0
+    private var sinceSpeed = Probe.speedEvery       // 距上次测速的有效轮数，首轮就测
+    private var epoch: [UUID: Int] = [:]            // 每次开关加一，用来识别测量途中被开关过的节点
     private var canSave = true
     static let keep = 60
 
@@ -33,7 +47,7 @@ final class Monitor: ObservableObject {
         for i in nodes.indices { nodes[i].enabled = true }
         save()
         refreshActivity()
-        let t = Timer(timeInterval: 0.5, repeats: true) { _ in Task { @MainActor in Monitor.shared.tick() } }
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
         RunLoop.main.add(t, forMode: .common); timer = t
     }
 
@@ -51,7 +65,8 @@ final class Monitor: ObservableObject {
                 try await Task.detached { try XrayCore.validate(l) }.value
                 var name = v.name, i = 2
                 while nodes.contains(where: { $0.name == name }) { name = "\(v.name)-\(i)"; i += 1 }
-                nodes.append(Node(name: name, link: l)); save(); notice = "已添加 \(name)"
+                nodes.append(Node(name: name, link: l)); save()
+                notice = "已添加 \(name)" + (v.ignored.isEmpty ? "" : "。链接里的 \(v.ignored.joined(separator: "、")) 参数暂不支持，已忽略，可能连不上")
             } catch { notice = error.localizedDescription; return false }
         }
         return !links.isEmpty
@@ -60,6 +75,7 @@ final class Monitor: ObservableObject {
     func set(_ id: UUID, _ on: Bool) {
         guard let i = nodes.firstIndex(where: { $0.id == id }) else { return }
         nodes[i].enabled = on
+        epoch[id, default: 0] += 1
         if !on { stopCore(id) }
         nextRun = active.isEmpty ? nil : (on ? Date() : nextRun)
         save(); refreshActivity()
@@ -69,18 +85,15 @@ final class Monitor: ObservableObject {
         set(id, false); nodes.removeAll { $0.id == id }; history[id] = nil; speeds[id] = nil; save()
     }
     func shutdown() {
-        for c in cores.values { c.stop() }
-        cores = [:]; writePids(); stopCaffeinate()
+        XrayCore.stopAll()
+        cores = [:]; stopCaffeinate()
     }
 
     private func save() {
         guard canSave else { return }
         do { try Files.saveNodes(nodes) } catch { notice = "保存节点失败：\(error.localizedDescription)" }
     }
-    private func stopCore(_ id: UUID) { cores[id]?.stop(); cores[id] = nil; writePids() }
-    private func writePids() {
-        try? cores.values.map { String($0.pid) }.joined(separator: "\n").write(to: Files.pids, atomically: true, encoding: .utf8)
-    }
+    private func stopCore(_ id: UUID) { cores[id]?.stop(); cores[id] = nil }
     /// 有节点在监控时运行 caffeinate 防止 Mac 休眠（屏幕仍可熄灭），全部停止后关闭；
     /// 同时避免 App 在后台被降频
     private func refreshActivity() {
@@ -108,7 +121,7 @@ final class Monitor: ObservableObject {
         guard !busy, let n = nextRun, Date() >= n, !active.isEmpty else { return }
         busy = true
         Task {
-            startCaffeinate()    // 若被外部结束，重新拉起
+            refreshActivity()    // caffeinate 若被外部结束就重新拉起；若此刻已全部停止则不会启动
             await runRound()
             busy = false
             // 对齐到下一个整分钟
@@ -128,10 +141,11 @@ final class Monitor: ObservableObject {
         let size = sizeMB * 1_000_000
         let iface = Net.primaryInterface()
         var out: [UUID: Sample] = [:]
+        let epochs = epoch
+        func unchanged(_ id: UUID) -> Bool { epoch[id] == epochs[id] && nodes.contains { $0.id == id && $0.enabled } }
 
         let local: Double? = await bg {
-            guard let iface else { return nil }
-            return Net.tcpPing("223.5.5.5", 443, iface: iface) ?? Net.tcpPing("119.29.29.29", 80, iface: iface)
+            iface.flatMap { Net.localCheck($0) }
         }
         for n in list {
             let v = try? VlessLink(n.link)
@@ -142,8 +156,10 @@ final class Monitor: ObservableObject {
             if cores[n.id] == nil {
                 let link = n.link
                 switch await bg({ Result { try XrayCore(link: link, interface: iface) } }) {
-                case .success(let c): cores[n.id] = c; writePids()
-                case .failure(let e): s.status = "fail"; s.error = e.localizedDescription
+                case .success(let c):
+                    guard unchanged(n.id) else { c.stop(); continue }    // 启动期间被关掉了
+                    cores[n.id] = c
+                case .failure(let e): s.status = "app_error"; s.error = e.localizedDescription
                 }
             }
             out[n.id] = s
@@ -162,23 +178,36 @@ final class Monitor: ObservableObject {
             }
             for await (id, s) in g { out[id] = s }
         }
-        let speedNodes = list.filter { Probe.needsSpeed(round: round, tested: speeds[$0.id] != nil) }
+        // 有节点失败时再查一次本地网络，避免把测量途中的本机断网算到节点头上
+        func recheckLocal() async {
+            let bad = list.filter { ["fail", "partial"].contains(out[$0.id]?.status) }
+            guard let iface, !bad.isEmpty else { return }
+            if await bg({ Net.localCheck(iface) }) == nil {
+                for n in bad { out[n.id]!.status = "local_down"; out[n.id]!.error += "；复查时本机断网" }
+            }
+        }
+        await recheckLocal()
+        let due = sinceSpeed >= Probe.speedEvery
+        let speedNodes = list.filter { out[$0.id]?.status != "local_down" && Probe.needsSpeed(since: sinceSpeed, tested: speeds[$0.id] != nil) }
         for n in speedNodes {
             guard let c = cores[n.id], let base = out[n.id] else { continue }
             let port = c.port
             out[n.id] = await bg { var s = base; Probe.speed(&s, port: port, bytes: size); return s }
         }
+        if !speedNodes.isEmpty { await recheckLocal() }
         // 测量途中电脑睡眠过，这一轮数据不可信，丢弃
         if Date().timeIntervalSince(start) - (ProcessInfo.processInfo.systemUptime - up) > 2 {
             notice = "测量途中电脑睡眠，已丢弃一轮数据"; return
         }
+        // 本机断网的轮次不计数，轮到测速却没测成时下一轮补上
+        if out.values.contains(where: { $0.status != "local_down" }) { sinceSpeed = due ? 1 : sinceSpeed + 1 }
         for n in list {
-            guard var s = out[n.id], nodes.contains(where: { $0.id == n.id && $0.enabled }) else { continue }
+            guard var s = out[n.id], unchanged(n.id) else { continue }
             if s.status == "fail", s.localMs == nil, s.tcpMs == nil { s.status = "local_down" }
             do { try Files.append(s) } catch { notice = "写日志失败：\(error.localizedDescription)" }
             history[n.id, default: []].append(s)
             if history[n.id]!.count > Self.keep { history[n.id]!.removeFirst() }
-            if speedNodes.contains(where: { $0.id == n.id }), s.status != "local_down" {
+            if speedNodes.contains(where: { $0.id == n.id }), s.status != "local_down", s.status != "app_error" {
                 speeds[n.id, default: []].append(s)
                 if speeds[n.id]!.count > Self.keep { speeds[n.id]!.removeFirst() }
             }
@@ -247,6 +276,7 @@ struct NodeCard: View {
             case "ok": return ("正常", .green)
             case "partial": return ("部分失败", .orange)
             case "local_down": return ("本机断网", .orange)
+            case "app_error": return ("监控程序出错", .orange)
             default: return ("断连", .red)
             }
         }()

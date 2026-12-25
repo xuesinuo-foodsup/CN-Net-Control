@@ -4,12 +4,16 @@ struct StatsView: View {
     @ObservedObject var m: Monitor
     @AppStorage("statsRange") private var range = 7      // 0 表示自定义
     @State private var from = Stats.lastDays(7).0
-    @State private var to = Date()
+    @State private var pickedTo: Date?                  // nil 表示今天，跨天后自动跟着走
     @State private var rows: [NodeStats] = []
     @State private var error = ""
     @State private var loaded = false
 
-    private struct Query: Equatable { let range: Int, from: Date, to: Date, run: Date? }
+    private struct Query: Equatable { let range: Int, from: Date, to: String, run: Date? }
+    private var to: Date { pickedTo ?? Date() }
+    private var toBinding: Binding<Date> {
+        Binding(get: { to }, set: { pickedTo = Calendar.current.isDateInToday($0) ? nil : $0 })
+    }
     private var period: (Date, Date) { range == 0 ? (from, to) : Stats.lastDays(range) }
 
     var body: some View {
@@ -20,7 +24,7 @@ struct StatsView: View {
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 if range == 0 {
                     DatePicker("从", selection: $from, in: ...to, displayedComponents: .date).fixedSize()
-                    DatePicker("到", selection: $to, in: from...max(from, Date()), displayedComponents: .date).fixedSize()
+                    DatePicker("到", selection: toBinding, in: from...max(from, Date()), displayedComponents: .date).fixedSize()
                 } else {
                     Text("\(Stats.dayString(period.0)) 至 \(Stats.dayString(period.1))").foregroundStyle(.secondary).monospacedDigit()
                 }
@@ -47,14 +51,14 @@ struct StatsView: View {
                     }
                     TableColumn("断连时长") { r in Text(r.downTests == 0 ? "–" : "约 \(r.downTests) 分钟").monospacedDigit() }
                 }
-                Text("每分钟测一次延迟，每 \(Probe.speedEvery) 次测速一次。延迟的两个目标都连不上才算断连，连续失败算一次。本机断网不计入。平均值只算成功的测量。")
+                Text("每分钟测一次延迟，每 \(Probe.speedEvery) 次测速一次。延迟的两个目标都连不上才算断连，连续失败算一次。本机断网和监控程序出错不计入。平均值只算成功的测量。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // 切换时间段、或每轮测完后重新统计
-        .task(id: Query(range: range, from: from, to: to, run: m.nextRun)) {
+        .task(id: Query(range: range, from: from, to: Stats.dayString(to), run: m.nextRun)) {
             let p = period
             let r = await Task.detached(priority: .userInitiated) { Result { try Stats.load(from: p.0, to: p.1) } }.value
             guard !Task.isCancelled else { return }

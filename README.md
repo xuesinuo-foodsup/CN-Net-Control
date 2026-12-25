@@ -7,13 +7,13 @@ macOS 桌面客户端：每分钟测一次各 VLESS 节点的延迟，每 20 次
 - 内置节点：`./build.sh --with-nodes && ./package.sh`，把本机当前节点（含密钥，明文）放进 App，DMG 文件名带“含节点”，只能发给有权使用的人。每台电脑首次启动时导入一次。
 - 日志：`~/Library/Logs/ProxyMonitor/proxy-日期.csv`（不含节点密钥）
 - 节点：`~/Library/Application Support/ProxyMonitor/nodes.json`（含密钥，仅本人可读，不要外发）
-- 测试：`swiftc -swift-version 5 Sources/Core.swift Sources/Stats.swift tests/main.swift -o /tmp/pmtest && /tmp/pmtest <xray 路径> [nodes.json]`
+- 测试：`tests/run.sh`（用隔离目录和本机节点真实联网，不影响正在用的 App 和日志）
 
 ## 日志字段
 
 | 字段 | 含义 |
 |---|---|
-| status | ok 正常；fail 断连（两个延迟目标都连不上，测速也没成功）；partial 部分失败但仍连通；local_down 本机断网，不应算到节点头上 |
+| status | ok 正常；fail 断连（两个延迟目标都连不上，测速也没成功）；partial 部分失败但仍连通；local_down 本机断网、app_error 监控程序自身出错，都不算到节点头上 |
 | local_ms | 本地网络对照：直连国内公共 DNS 的 TCP 握手耗时 |
 | tcp_ms | 本机直连代理服务器的 TCP 握手耗时 |
 | first_ms | 经代理新建连接并完成一次请求 |
@@ -27,5 +27,5 @@ macOS 桌面客户端：每分钟测一次各 VLESS 节点的延迟，每 20 次
 ## 统计口径
 
 - 时间段按自然日，最近 7 天含今天。
-- 延迟次数、测速次数分开计，都不含本机断网。平均值只算成功的测量。
+- 延迟次数、测速次数分开计，都不含本机断网和监控程序出错。平均值只算成功的测量。
 - 断连：status 为 fail 且没有延迟和速度数据；连续失败算一次，两次失败间隔超过 5 分钟算两次。
