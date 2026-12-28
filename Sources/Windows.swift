@@ -51,11 +51,11 @@ import SwiftUI
     private func makeWindow() -> NSWindow {
         let c = NSHostingController(rootView: ContentView())
         c.sizingOptions = .minSize; c.sceneBridgingOptions = .toolbars
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 640), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.contentViewController = c
         w.title = "CN Net Control"; w.toolbarStyle = .unified
         w.isReleasedWhenClosed = false; w.isRestorable = false; w.delegate = self
-        w.setContentSize(NSSize(width: 860, height: 640)); w.center()
+        w.setContentSize(NSSize(width: 860, height: 720)); w.center()
         if !Files.testing { w.setFrameAutosaveName("main") }   // 自动保存只能写进正式设置
         return w
     }
@@ -92,7 +92,7 @@ enum Clarity: Int, CaseIterable {
     var blur: Double { [1, 1, 0.7, 0.4, 0.15][rawValue - 1] }
 }
 
-/// 五档选择，首页和悬浮窗右键菜单共用
+/// 悬浮窗右键菜单里的五档选择
 struct ClarityPicker: View {
     @AppStorage(Clarity.key) private var level = Clarity.standard.rawValue
     var body: some View {

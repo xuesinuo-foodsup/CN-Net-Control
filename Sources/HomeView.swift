@@ -9,11 +9,12 @@ struct HomeView: View {
     @AppStorage(MenuBar.delayKey) private var showDelay = true
     @AppStorage(MenuBar.speedKey) private var showSpeed = true
     @AppStorage(MenuBar.ispKey) private var showISP = true
+    @AppStorage(Clarity.key) private var clarity = Clarity.standard.rawValue
 
     var body: some View {
         let node = m.shownNode(net.v2rayN?.currentKey)
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text("检测").font(.headline)
@@ -27,34 +28,21 @@ struct HomeView: View {
                 }.card()
                 line(node)
                 network
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 16) {
-                        Text("状态栏数值").foregroundStyle(.secondary)
-                        Toggle("延迟", isOn: $showDelay)
-                        Toggle("下载速度", isOn: $showSpeed)
-                        Toggle("运营商", isOn: $showISP)
-                        Spacer()
-                        LoginToggle()
-                    }
-                    HStack(spacing: 16) {
-                        Text("状态栏指示灯").foregroundStyle(.secondary)
-                        ForEach(MenuBar.lights, id: \.key) { LightToggle(name: $0.name, key: $0.key) }
-                    }
-                    HStack(spacing: 16) {
-                        Text("悬浮窗透明度").foregroundStyle(.secondary)
-                        ClarityPicker().pickerStyle(.segmented).labelsHidden().fixedSize()
-                    }
-                }
+                settings
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func check(_ title: String, _ c: Check) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("\(c.light.rawValue) \(title)").font(.title3.weight(.medium))
+            HStack(spacing: 6) {
+                Circle().fill(Color(nsColor: c.light.color)).frame(width: 10, height: 10)
+                Text(title).font(.body.weight(.medium)).lineLimit(1)
+            }
             Text(c.detail).font(.callout).foregroundStyle(c.light == .red ? Color.red : Color.secondary)
                 .monospacedDigit().fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore).accessibilityLabel("\(title)：\(c.light.rawValue) \(c.detail)")
     }
 
     @ViewBuilder private func line(_ node: Node?) -> some View {
@@ -91,20 +79,26 @@ struct HomeView: View {
                 if net.loading { ProgressView().controlSize(.small) }
                 Button("刷新") { net.refresh() }.disabled(net.loading)
             }
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 20, verticalSpacing: 8) {
-                row("运营商", value(i.isp))
-                row("IPv6", i.ipv6 == .online ? "支持" : i.ipv6 == .addressOnly ? (net.loading ? "正在检测…" : "有地址，但连不上 IPv6 网络") : "不支持",
-                    color: i.ipv6 == .online ? .green : .secondary)
-                row("公网 IPv4", value(i.v4Public))
-                row("本机 IPv4", i.v4Local.isEmpty ? "无" : i.v4Local)
-                if i.ipv6 != .none {
-                    row("公网 IPv6", value(i.v6Public))
-                    row("本机 IPv6", i.v6Local)
-                    row("IPv6 泄露实测", leak.0, color: leak.1)
-                }
-                row("网卡 MAC", i.mac.isEmpty ? "无" : i.mac)
+            // 与“检测”一样分栏铺满，每项上面是名称、下面是值
+            HStack(alignment: .top, spacing: 12) {
+                item("运营商", value(i.isp))
+                item("公网 IPv4", value(i.v4Public))
+                item("本机 IPv4", i.v4Local.isEmpty ? "无" : i.v4Local)
+            }
+            HStack(alignment: .top, spacing: 12) {
+                item("IPv6", i.ipv6 == .online ? "支持" : i.ipv6 == .addressOnly ? (net.loading ? "正在检测…" : "有地址，但连不上") : "不支持",
+                     color: i.ipv6 == .online ? .green : .primary)
                 // Wi-Fi 开启“专用无线局域网地址”时，对外用的 MAC 与硬件不同
-                if !i.hardwareMac.isEmpty, i.hardwareMac != i.mac { row("硬件 MAC", i.hardwareMac) }
+                item("网卡 MAC", i.mac.isEmpty ? "无" : i.mac)
+                item("硬件 MAC", i.hardwareMac.isEmpty ? "无" : i.hardwareMac)
+            }
+            if i.ipv6 != .none {
+                // IPv6 地址长，两栏才放得下
+                HStack(alignment: .top, spacing: 12) {
+                    item("公网 IPv6", value(i.v6Public))
+                    item("本机 IPv6", i.v6Local)
+                }
+                item("IPv6 泄露实测", leak.0, color: leak.1)
             }
         }.card()
     }
@@ -117,20 +111,65 @@ struct HomeView: View {
         }
     }
     private func value(_ s: String) -> String { !s.isEmpty ? s : (net.loading || net.updated == nil ? "正在查询…" : "查询失败") }
-    private func row(_ k: String, _ v: String, color: Color = .primary) -> some View {
-        GridRow {
-            Text(k).foregroundStyle(.secondary)
-            Text(v).foregroundStyle(color).monospacedDigit().textSelection(.enabled)
+    private func item(_ k: String, _ v: String, color: Color = .primary) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(k).font(.callout).foregroundStyle(.secondary)
+            Text(v).foregroundStyle(color).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75).textSelection(.enabled).help(v)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: 设置
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("设置").font(.headline)
+                Spacer()
+                LoginToggle().toggleStyle(.switch).controlSize(.small)
+            }
+            VStack(spacing: 8) {
+                setting("状态栏数值") {
+                    Chip(name: "延迟", on: showDelay) { showDelay.toggle() }
+                    Chip(name: "下载速度", on: showSpeed) { showSpeed.toggle() }
+                    Chip(name: "运营商", on: showISP) { showISP.toggle() }
+                }
+                setting("状态栏指示灯") { ForEach(MenuBar.lights, id: \.key) { LightChip(name: $0.name, key: $0.key) } }
+                setting("悬浮窗透明度") {
+                    ForEach(Clarity.allCases, id: \.rawValue) { c in Chip(name: c.name, on: Clarity(stored: clarity) == c) { clarity = c.rawValue } }
+                }
+            }
+        }.card()
+    }
+    /// 一行设置：左边是名称，右边的选项等宽铺满
+    private func setting<C: View>(_ title: String, @ViewBuilder _ options: () -> C) -> some View {
+        HStack(spacing: 8) {
+            Text(title).foregroundStyle(.secondary).frame(width: 96, alignment: .leading)
+            options()
         }
     }
 }
 
+/// 设置里统一的选项按钮：选中为强调色，高度固定、宽度均分
+private struct Chip: View {
+    let name: String, on: Bool, act: () -> Void
+    var body: some View {
+        Button(action: act) {
+            Text(name).font(.callout.weight(on ? .medium : .regular)).lineLimit(1)
+                .foregroundStyle(on ? Color.accentColor : Color.primary)
+                .frame(maxWidth: .infinity).frame(height: 26)
+                .background(RoundedRectangle(cornerRadius: 6).fill(on ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(on ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.08)))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
 /// 一个指示灯是否放进状态栏
-private struct LightToggle: View {
+private struct LightChip: View {
     let name: String
     @AppStorage private var on: Bool
     init(name: String, key: String) { self.name = name; _on = AppStorage(wrappedValue: MenuBar.defaultOn(key), key) }
-    var body: some View { Toggle(name, isOn: $on) }
+    var body: some View { Chip(name: name, on: on) { on.toggle() } }
 }
 
 extension View {
