@@ -39,14 +39,10 @@ import UserNotifications
     static let shared = Notifier()
     private static let id = "ipv6"
     private var alert: IPv6Alert?, sub: AnyCancellable?
-    var openMain: (() -> Void)?
 
     func start() {
         let c = UNUserNotificationCenter.current(); c.delegate = self
-        // 测试实例用单独的记录，不影响正在使用的 App
-        let test = ProcessInfo.processInfo.environment["PROXYMONITOR_HOME"] != nil
-        let store = test ? UserDefaults(suiteName: "local.proxymonitor.test")! : .standard
-        alert = IPv6Alert(delay: 10, store: store,
+        alert = IPv6Alert(delay: 10, store: Files.store,
                           recheck: { .ipv6(NetInfo.local(), V2rayN.settings()) },
                           post: { await Self.post($0) },
                           clear: { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.id]) })
@@ -71,6 +67,6 @@ import UserNotifications
 
     // App 在前台时也弹出
     nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .list, .sound] }
-    // 点击通知打开主窗口
-    nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async { await MainActor.run { openMain?() } }
+    // 点击通知打开窗口
+    nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async { await MainActor.run { Windows.shared.open() } }
 }

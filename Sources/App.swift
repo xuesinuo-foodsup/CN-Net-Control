@@ -498,7 +498,7 @@ struct MonitorView: View {
 
 struct ContentView: View {
     @ObservedObject var m = Monitor.shared
-    // 每次打开都从首页开始；-page 启动参数只用于测试
+    // 启动时从首页开始；-page 启动参数只用于测试
     @State private var page = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["page"] as? String ?? "home"
     var body: some View {
         Group {
@@ -520,21 +520,19 @@ struct ContentView: View {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
-        // 开机自动启动时只留状态栏，不弹出主窗口
         let e = NSAppleEventManager.shared().currentAppleEvent
-        if e?.eventID == kAEOpenApplication, e?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem {
-            DispatchQueue.main.async { NSApp.windows.filter { $0.canBecomeMain }.forEach { $0.close() } }
+        let login = e?.eventID == kAEOpenApplication && e?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        MainActor.assumeIsolated {
+            StatusBar.shared.start()
+            if login { Windows.shared.openAtLogin() } else { Windows.shared.open() }
+            LoginItem.shared.enableOnce(); Notifier.shared.start()
         }
-        MainActor.assumeIsolated { LoginItem.shared.enableOnce(); Notifier.shared.start() }
-        // 只用于测试
-        if UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["float"] != nil { DispatchQueue.main.async { Floating.shared.enter() } }
     }
-    // 只剩悬浮窗时，点程序坞图标也要能打开主窗口
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if s.windows.contains(where: { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }) { return true }
-        MainActor.assumeIsolated { Notifier.shared.openMain?() }; return false
+        MainActor.assumeIsolated { Windows.shared.open() }; return false
     }
     func applicationDidBecomeActive(_ n: Notification) { MainActor.assumeIsolated { LoginItem.shared.refresh() } }
+    func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply { MainActor.assumeIsolated { Windows.shared.quitting = true }; return .terminateNow }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ n: Notification) { MainActor.assumeIsolated { Monitor.shared.shutdown() } }
 }
@@ -543,7 +541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct ProxyMonitorApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var d
     var body: some Scene {
-        Window("CN Net Control", id: "main") { ContentView() }.defaultSize(width: 860, height: 640)
-        MenuBarExtra { MenuBarMenu() } label: { MenuBarLabel() }
+        // 窗口和状态栏由 Windows、StatusBar 管理；这里只为得到标准菜单（复制粘贴、退出等）
+        Settings { EmptyView() }.commands { CommandGroup(replacing: .appSettings) {} }
     }
 }

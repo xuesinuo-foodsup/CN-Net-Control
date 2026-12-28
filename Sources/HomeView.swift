@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 struct HomeView: View {
     @ObservedObject var m: Monitor
@@ -18,7 +19,7 @@ struct HomeView: View {
                         Text("检测").font(.headline)
                         Spacer()
                         if let t = net.updated { Text("IPv6 检查于 " + t.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary) }
-                        Button { Floating.shared.enter() } label: { Label("悬浮窗", systemImage: "pip.enter") }.help("收起主窗口，用半透明小窗浮在所有 App 上方")
+                        Button { Windows.shared.show(.float) } label: { Label("悬浮窗", systemImage: "pip.enter") }.help("收起主窗口，用半透明小窗浮在所有 App 上方")
                     }
                     HStack(alignment: .top, spacing: 24) {
                         ForEach(Check.all(m, net, node), id: \.title) { check($0.title, $0.check) }
@@ -174,46 +175,46 @@ extension Light {
     }
 }
 
-struct MenuBarLabel: View {
-    @ObservedObject var m = Monitor.shared
-    @ObservedObject var net = NetStatus.shared
-    @AppStorage(MenuBar.delayKey) private var showDelay = true
-    @AppStorage(MenuBar.speedKey) private var showSpeed = true
-    @AppStorage(MenuBar.v6Key) private var showV6 = true
-    @Environment(\.openWindow) private var openWindow
-    var body: some View {
-        // 状态栏一直都在，借它提供打开主窗口的办法给通知用
-        let _ = Notifier.shared.openMain = { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
-        let n = m.shownNode(net.v2rayN?.currentKey), last = n.flatMap { m.latest($0.id) }
-        let t = MenuBar.items(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps },
-                              v6: net.ipv6Check.light, showDelay: showDelay, showSpeed: showSpeed, showV6: showV6)
-        // 三项都不显示时留一个图标，否则状态栏里就找不到它了
-        if t.isEmpty { Image(systemName: "network") } else { Image(nsImage: MenuBar.image(t)) }
-    }
-}
+/// 状态栏图标：左键直接打开窗口，右键才有菜单
+@MainActor final class StatusBar: NSObject {
+    static let shared = StatusBar()
+    private(set) var item: NSStatusItem?
+    private var shown: [MenuBar.Item]?, subs: Set<AnyCancellable> = []
 
-struct MenuBarMenu: View {
-    @ObservedObject var m = Monitor.shared
-    @ObservedObject var net = NetStatus.shared
-    @ObservedObject var floating = Floating.shared
-    @Environment(\.openWindow) private var openWindow
-    @AppStorage(MenuBar.delayKey) private var showDelay = true
-    @AppStorage(MenuBar.speedKey) private var showSpeed = true
-    @AppStorage(MenuBar.v6Key) private var showV6 = true
-    var body: some View {
-        if let n = m.shownNode(net.v2rayN?.currentKey) { Text("线路：\(n.name)") }
-        Text("\(net.ipv6Check.light.rawValue) IPv6设置：\(net.ipv6Check.detail)")
-        Text("\(m.linesCheck.light.rawValue) 线路良率：\(m.linesCheck.detail)")
-        Divider()
-        Section("状态栏显示") {
-            Toggle("延迟", isOn: $showDelay)
-            Toggle("下载速度", isOn: $showSpeed)
-            Toggle("IPv6设置", isOn: $showV6)
-        }
-        LoginToggle()
-        Divider()
-        if floating.on { Button("关闭悬浮窗") { floating.close() } } else { Button("悬浮窗") { floating.enter() } }
-        Button("打开主窗口") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
-        Button("退出 CN Net Control") { NSApp.terminate(nil) }
+    func start() {
+        let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength); item = i
+        i.button?.target = self; i.button?.action = #selector(click)
+        i.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        // 通知在值改变之前发出，合并后稍等再取
+        Publishers.Merge3(Monitor.shared.objectWillChange.map { _ in }, NetStatus.shared.objectWillChange.map { _ in },
+                          NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in })
+            .debounce(for: .milliseconds(50), scheduler: RunLoop.main)
+            .sink { [weak self] in MainActor.assumeIsolated { self?.update() } }.store(in: &subs)
+        update()
     }
+
+    private func update() {
+        let m = Monitor.shared, net = NetStatus.shared, d = UserDefaults.standard
+        func on(_ k: String) -> Bool { d.object(forKey: k) as? Bool ?? true }
+        let n = m.shownNode(net.v2rayN?.currentKey), last = n.flatMap { m.latest($0.id) }
+        let t = MenuBar.items(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps }, v6: net.ipv6Check.light,
+                              showDelay: on(MenuBar.delayKey), showSpeed: on(MenuBar.speedKey), showV6: on(MenuBar.v6Key))
+        guard t != shown else { return }
+        shown = t
+        // 三项都不显示时留一个图标，否则状态栏里就找不到它了
+        item?.button?.image = t.isEmpty ? NSImage(systemSymbolName: "network", accessibilityDescription: "CN Net Control") : MenuBar.image(t)
+    }
+
+    @objc private func click() {
+        let e = NSApp.currentEvent
+        guard e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true, let b = item?.button else { return Windows.shared.open() }
+        let menu = NSMenu()
+        for (t, a) in [("打开主窗口", #selector(main)), ("打开悬浮窗", #selector(float)), ("", nil), ("退出 CN Net Control", #selector(quit))] as [(String, Selector?)] {
+            if let a { menu.addItem(withTitle: t, action: a, keyEquivalent: "").target = self } else { menu.addItem(.separator()) }
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 5), in: b)
+    }
+    @objc private func main() { Windows.shared.show(.main) }
+    @objc private func float() { Windows.shared.show(.float) }
+    @objc private func quit() { NSApp.terminate(nil) }
 }

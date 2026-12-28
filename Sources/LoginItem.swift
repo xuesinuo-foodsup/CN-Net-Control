@@ -23,7 +23,7 @@ import SwiftUI
     /// 首次运行时默认开启一次，之后由用户决定。只对装进“应用程序”的 App 生效，直接在安装包里打开或测试时不登记
     func enableOnce() {
         let d = UserDefaults.standard, key = "loginItemAsked"
-        guard !d.bool(forKey: key), ProcessInfo.processInfo.environment["PROXYMONITOR_HOME"] == nil,
+        guard !d.bool(forKey: key), !Files.testing,
               Bundle.main.bundlePath.contains("/Applications/") else { return }
         d.set(true, forKey: key)
         if !on { set(true) }

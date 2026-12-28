@@ -43,12 +43,25 @@ import Foundation
         case "float":
             _ = NSApplication.shared
             check("数据不足时靠右对齐", Spark.points([Sample(), Sample()], \.delayMs).map(\.slot) == [238, 239])
-            let f = Floating.shared; f.enter(); await wait(0.8)
+            Files.store.removePersistentDomain(forName: "local.proxymonitor.test")
+            typealias L = Light
+            let rule: [([L], L)] = [([.green, .green, .green], .green), ([.green, .yellow, .green], .green), ([.green, .yellow, .yellow], .yellow), ([.yellow, .yellow, .yellow], .yellow),
+                                    ([.red, .green, .green], .red), ([.yellow, .yellow, .red], .red), ([.none, .yellow, .none], .green)]
+            check("悬浮窗底色规则", rule.allSatisfy { Check.overall($0.0) == $0.1 })
+            let f = Windows.shared
+            func up() -> [Bool] { [f.window?.isVisible ?? false, f.panel?.isVisible ?? false] }
+            f.open(); await wait(0.8); check("首次打开主窗口", up() == [true, false] && f.window!.frame.width >= 780, "\(f.window!.frame.size)")
+            f.show(.float); await wait(0.8); check("打开悬浮窗，主窗口关闭", up() == [false, true])
+            f.show(.main); await wait(0.4); check("打开主窗口，悬浮窗关闭", up() == [true, false])
+            f.window!.performClose(nil); await wait(0.3); check("关掉主窗口后都不显示", up() == [false, false])
+            f.openAtLogin(); check("关机前没开窗口，开机只留状态栏", up() == [false, false])
+            f.open(); await wait(0.3); check("再打开仍是主窗口", up() == [true, false])
+            f.show(.float); f.openAtLogin(); await wait(0.8); check("关机前是悬浮窗，开机仍是悬浮窗", up() == [false, true])
             let p = f.panel!, top = p.frame.maxY
             check("浮在最上层、跨桌面、可进全屏", p.level.rawValue > NSWindow.Level.floating.rawValue && p.isVisible && p.collectionBehavior.isSuperset(of: [.canJoinAllSpaces, .fullScreenAuxiliary]))
             check("不抢焦点、窗口透明", p.styleMask.contains(.nonactivatingPanel) && !p.canBecomeMain && !p.isOpaque && !p.hidesOnDeactivate)
             check("尺寸紧凑", p.frame.width == FloatingView.width && p.frame.height > 40 && p.frame.height < 180, "\(p.frame.size)")
-            check("默认完整显示在屏幕内", NSScreen.screens.contains { $0.frame.contains(p.frame) }, "\(p.frame) \(NSScreen.screens.map(\.visibleFrame))")
+            check("默认完整显示在屏幕内", NSScreen.screens.contains { $0.frame.contains(p.frame) })
             // 向窗口自身发送模拟点击，不动用户的鼠标
             func click(_ x: CGFloat) async {
                 let at = NSPoint(x: p.frame.width - x, y: p.frame.height - 16)
@@ -57,10 +70,13 @@ import Foundation
                 }
                 await wait(0.3)
             }
-            var opened = 0; Notifier.shared.openMain = { opened += 1 }
-            await click(18); check("点叉关闭", !f.on && !p.isVisible && opened == 0)
-            f.enter(); await wait(0.3); check("再次进入位置不变", f.on && p.isVisible && p.frame.maxY == top)
-            await click(44); check("点返回，关闭并打开主窗口", !f.on && opened == 1)
+            await click(18); check("点叉关闭", up() == [false, false])
+            // 状态栏左键
+            let bar = StatusBar.shared; bar.start(); await wait(0.3)
+            bar.item!.button!.performClick(nil); await wait(0.3); check("点状态栏，打开上次的悬浮窗，位置不变", up() == [false, true] && p.frame.maxY == top && bar.item!.menu == nil)
+            await click(44); check("点返回，切到主窗口", up() == [true, false])
+            f.window!.close(); bar.item!.button!.performClick(nil); await wait(0.3); check("点状态栏，打开上次的主窗口", up() == [true, false])
+            Files.store.removePersistentDomain(forName: "local.proxymonitor.test")
             Monitor.shared.shutdown()
         case "alert":
             let suite = "local.proxymonitor.unittest", d = UserDefaults(suiteName: suite)!; d.removePersistentDomain(forName: suite)

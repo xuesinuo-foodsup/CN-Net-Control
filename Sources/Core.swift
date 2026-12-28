@@ -428,6 +428,9 @@ enum Probe {
 // MARK: - 日志
 
 enum Files {
+    /// 测试实例用单独的记录，不影响正在使用的 App
+    static let testing = ProcessInfo.processInfo.environment["PROXYMONITOR_HOME"] != nil
+    nonisolated(unsafe) static let store = testing ? UserDefaults(suiteName: "local.proxymonitor.test")! : .standard
     /// 环境变量只用于测试时换目录
     private static let home = ProcessInfo.processInfo.environment["PROXYMONITOR_HOME"].map { URL(fileURLWithPath: $0) }
         ?? FileManager.default.homeDirectoryForCurrentUser

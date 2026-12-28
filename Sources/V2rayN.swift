@@ -86,6 +86,11 @@ enum Light: String, Sendable { case green = "🟢", yellow = "🟡", red = "🔴
 struct Check: Equatable, Sendable {
     var light = Light.none, detail = ""
 
+    /// 整体状态：有红灯为红，没有红灯且至少两个黄灯为黄，其余视为正常
+    static func overall(_ l: [Light]) -> Light {
+        l.contains(.red) ? .red : l.filter { $0 == .yellow }.count >= 2 ? .yellow : .green
+    }
+
     /// 本机有公网 IPv6 时 TUN 必须启用 IPv6，否则真实 IPv6 会绕过代理泄露；没有时应关闭
     static func ipv6(_ n: NetInfo, _ s: V2rayN.Settings?) -> Check {
         guard let s else { return Check(detail: "没有读到 v2rayN 的设置") }
