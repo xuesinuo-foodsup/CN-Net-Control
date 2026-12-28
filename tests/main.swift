@@ -21,7 +21,7 @@ for l in ["vmess://abc", "vless://@a.com:443", "vless://\(u)@a.com", "vless://\(
 var q = Sample(); q.node = "a,\"b"; check("CSV 转义", q.csv.contains("\"a,\"\"b\""))
 check("CSV 列数", Sample.header.split(separator: ",").count == 14)
 
-check("测速时机", Probe.needsSpeed(since: 20, tested: true) && !Probe.needsSpeed(since: 19, tested: true) && Probe.needsSpeed(since: 3, tested: false))
+check("测速时机", Probe.needsSpeed(since: 30, tested: true) && !Probe.needsSpeed(since: 29, tested: true) && Probe.needsSpeed(since: 3, tested: false))
 let d1 = Probe.parseDelay([["0", "204", "0.4", "1"], ["0", "204", "0.09", "0"]]), d2 = Probe.parseDelay([["28", "000", "6.0", "1"], ["0", "204", "0.38", "1"]])
 check("延迟只取复用连接的那次", d1.first == 400 && d1.reused == 90 && d2.first == 380 && d2.reused == nil)
 check("VPN 成为主网卡时改用物理网卡", Net.pickInterface(primary: "utun4", online: ["utun4", "en0"]) == "en0"

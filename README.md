@@ -2,12 +2,12 @@
 
 （原名“代理监控”。应用标识和数据目录沿用 ProxyMonitor，升级后节点和日志不丢）
 
-macOS 桌面客户端：每分钟测一次各 VLESS 节点的延迟，每 20 次测一次下载速度，写入本地 CSV。
+macOS 桌面客户端：每分钟测一次各 VLESS 节点的延迟，每 30 分钟测一次下载速度，写入本地 CSV。
 
 - 自带 Xray 核心，每个节点一个独立进程，出站绑定物理网卡，不经过 v2rayN（含 TUN），v2rayN 开关与否都能测。
 - 编译：`./build.sh`，产物在 `build/`；安装：先退出 App，再 `ditto "build/CN Net Control.app" ~/Applications/"CN Net Control.app"`
 - 安装包不含任何节点，首次打开时列表为空。
-- 首页的公网 IP 直连查询 ipv4/ipv6.ddnspod.com，失败时用 www.cloudflare.com；每 10 分钟或网络变化时刷新。
+- 首页的公网 IP 直连查询 ipv4/ipv6.ddnspod.com，失败时用 www.cloudflare.com；每 30 分钟，以及换网、唤醒、切到前台时刷新。
 - 日志：`~/Library/Logs/ProxyMonitor/proxy-日期.csv`（不含节点密钥）
 - 节点：`~/Library/Application Support/ProxyMonitor/nodes.json`（含密钥，仅本人可读，不要外发）
 - 测试：`tests/run.sh`（用隔离目录和本机节点真实联网，不影响正在用的 App 和日志）
@@ -32,3 +32,12 @@ macOS 桌面客户端：每分钟测一次各 VLESS 节点的延迟，每 20 次
 - 时间段按自然日，最近 7 天含今天。
 - 延迟次数、测速次数分开计，都不含本机断网和监控程序出错。平均值只算成功的测量。
 - 断连：status 为 fail 且没有延迟和速度数据；连续失败算一次，两次失败间隔超过 5 分钟算两次。
+
+## 与 v2rayN 的关系
+
+只读 `~/Library/Application Support/v2rayN/guiConfigs` 里的线路和设置，从不写入。
+
+- 一键导入：只导入 VLESS；除线路名外信息都相同的视为同一条，跳过。
+- 首页和状态栏展示 v2rayN 当前使用的线路，它不在监控中时展示第一条。
+- IPv6设置检测：本机网卡有公网 IPv6 地址时，v2rayN 的 Tun 模式设置必须开启「启用 IPv6」（否则真实 IPv6 会泄露），没有时必须关闭。
+- 代理延迟：150 ms 以下绿，1000 ms 以下黄，其余和断连为红。线路良率：全通绿，全断红，其余黄。

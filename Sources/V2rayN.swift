@@ -1,0 +1,116 @@
+import Foundation
+import SQLite3
+
+/// 只读访问本机 v2rayN 的线路和设置，从不写入
+enum V2rayN {
+    /// 环境变量只用于测试
+    static let dir = ProcessInfo.processInfo.environment["PROXYMONITOR_V2RAYN"].map { URL(fileURLWithPath: $0) }
+        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/v2rayN/guiConfigs")
+    static var configFile: URL { dir.appendingPathComponent("guiNConfig.json") }
+
+    struct Settings: Equatable, Sendable {
+        var tun = false           // 是否开启了 TUN
+        var ipv6 = false          // TUN 模式设置里的「启用 IPv6」
+        var currentKey: String?   // 当前使用的线路，与 VlessLink.key 对应
+    }
+    struct Line: Sendable { let id: String, name: String, link: String }
+
+    /// 没装 v2rayN、或设置文件读不懂时返回 nil
+    static func settings() -> Settings? {
+        guard let d = try? Data(contentsOf: configFile),
+              let g = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let t = g["TunModeItem"] as? [String: Any] else { return nil }
+        var s = Settings(tun: t["EnableTun"] as? Bool ?? false, ipv6: t["EnableIPv6Address"] as? Bool ?? false)
+        if let id = g["IndexId"] as? String, let l = try? lines().lines.first(where: { $0.id == id }) {
+            s.currentKey = try? VlessLink(l.link).key
+        }
+        return s
+    }
+
+    /// 全部 VLESS 线路，以及不支持的其他协议数量
+    static func lines() throws -> (lines: [Line], unsupported: Int) {
+        let path = dir.appendingPathComponent("guiNDB.db").path
+        guard FileManager.default.fileExists(atPath: path) else { throw AppError("没有找到 v2rayN 的线路数据") }
+        var db: OpaquePointer?, st: OpaquePointer?
+        defer { sqlite3_finalize(st); sqlite3_close(db) }
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { throw AppError("打不开 v2rayN 的线路数据") }
+        sqlite3_busy_timeout(db, 2000)
+        guard sqlite3_prepare_v2(db, "select * from ProfileItem", -1, &st, nil) == SQLITE_OK else { throw AppError("v2rayN 的数据格式不认识，可能是版本不兼容") }
+        var out: [Line] = [], other = 0
+        while true {
+            let rc = sqlite3_step(st)
+            if rc == SQLITE_DONE { break }
+            guard rc == SQLITE_ROW else { throw AppError("读取 v2rayN 线路时出错，请再试一次") }
+            var r: [String: String] = [:]
+            for i in 0..<sqlite3_column_count(st) {
+                if let v = sqlite3_column_text(st, i) { r[String(cString: sqlite3_column_name(st, i))] = String(cString: v) }
+            }
+            if r["ConfigType"] == "5", let l = link(r) { out.append(Line(id: r["IndexId"] ?? "", name: r["Remarks"] ?? "", link: l)) } else { other += 1 }
+        }
+        return (out, other)
+    }
+
+    /// 与 v2rayN 导出分享链接的规则一致（VLESSFmt / BaseFmt）
+    static func link(_ r: [String: String]) -> String? {
+        func obj(_ k: String) -> [String: Any] { (try? JSONSerialization.jsonObject(with: Data((r[k] ?? "").utf8))) as? [String: Any] ?? [:] }
+        let proto = obj("ProtoExtra"), tr = obj("TransportExtra")
+        func p(_ k: String) -> String? { proto[k] as? String }
+        func t(_ k: String) -> String? { tr[k] as? String }
+        // 旧版 v2rayN 把用户 ID 存在 Id 列
+        guard let id = [r["Password"], r["Id"]].compactMap({ $0 }).first(where: { !$0.isEmpty }),
+              var host = r["Address"], !host.isEmpty, let port = r["Port"] else { return nil }
+        if host.contains(":"), !host.hasPrefix("[") { host = "[\(host)]" }
+        let net = r["Network"].flatMap { $0.isEmpty ? nil : $0 } ?? "raw"
+        var q: [(String, String?)] = [
+            ("encryption", p("VlessEncryption")), ("flow", p("Flow")), ("security", r["StreamSecurity"]), ("sni", r["Sni"]),
+            ("fp", r["Fingerprint"]), ("pbk", r["PublicKey"]), ("sid", r["ShortId"]), ("spx", r["SpiderX"]), ("pqv", r["Mldsa65Verify"]),
+            ("alpn", r["StreamSecurity"] == "tls" ? r["Alpn"] : nil), ("ech", r["EchConfigList"]), ("vcn", r["VerifyPeerCertByName"]),
+            ("pcs", r["CertSha"]), ("fm", r["Finalmask"]), ("type", net == "raw" ? "tcp" : net)]
+        switch net {
+        case "raw": q += [("headerType", t("RawHeaderType")), ("host", t("Host")), ("path", t("Path"))]
+        case "ws", "httpupgrade": q += [("host", t("Host")), ("path", t("Path"))]
+        case "xhttp": q += [("host", t("Host")), ("path", t("Path")), ("mode", t("XhttpMode")), ("extra", t("XhttpExtra"))]
+        case "grpc": q += [("authority", t("GrpcAuthority")), ("serviceName", t("GrpcServiceName")), ("mode", t("GrpcMode"))]
+        default: break
+        }
+        func e(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? s }
+        let qs = q.compactMap { k, v in v.flatMap { $0.isEmpty ? nil : "\(k)=\(e($0))" } }.joined(separator: "&")
+        return "vless://\(e(id))@\(host):\(port)?\(qs)#\(e(r["Remarks"] ?? ""))"
+    }
+}
+
+// MARK: - 检测
+
+enum Light: String, Sendable { case green = "🟢", yellow = "🟡", red = "🔴", none = "⚪️" }
+
+struct Check: Equatable, Sendable {
+    var light = Light.none, detail = ""
+
+    /// 本机有公网 IPv6 时 TUN 必须启用 IPv6，否则真实 IPv6 会绕过代理泄露；没有时应关闭
+    static func ipv6(_ n: NetInfo, _ s: V2rayN.Settings?) -> Check {
+        guard let s else { return Check(detail: "没有读到 v2rayN 的设置") }
+        guard !n.iface.isEmpty else { return Check(detail: "本机未联网") }
+        let has = n.ipv6 != .none, off = s.tun ? "" : "（TUN 当前未开启）"
+        if has == s.ipv6 { return Check(light: .green, detail: (has ? "本机有 IPv6，v2rayN 已启用" : "本机没有 IPv6，v2rayN 已关闭") + off) }
+        return Check(light: .red, detail: (has ? "本机有 IPv6，请在 v2rayN 的 Tun 模式设置中开启「启用 IPv6」"
+                                               : "本机没有 IPv6，请在 v2rayN 的 Tun 模式设置中关闭「启用 IPv6」") + off)
+    }
+    static func delay(_ s: Sample?) -> Check {
+        guard let s else { return Check(detail: "还没有结果") }
+        switch s.status {
+        case "fail": return Check(light: .red, detail: "断连")
+        case "local_down": return Check(light: .red, detail: "本机断网")
+        case "app_error": return Check(light: .red, detail: "监控程序出错")
+        default: break
+        }
+        guard let d = s.delayMs else { return Check(light: .yellow, detail: "能连通，但没测到延迟") }
+        return Check(light: d < 150 ? .green : d < 1000 ? .yellow : .red, detail: String(format: "%.0f ms", d))
+    }
+    /// statuses 为各条监控中线路的最近状态，nil 表示还没有结果
+    static func lines(_ statuses: [String?]) -> Check {
+        let done = statuses.compactMap { $0 }, ok = done.filter { ["ok", "partial"].contains($0) }.count
+        guard !statuses.isEmpty else { return Check(detail: "没有监控中的线路") }
+        guard !done.isEmpty else { return Check(detail: "还没有结果") }
+        return Check(light: ok == done.count ? .green : ok == 0 ? .red : .yellow, detail: "\(ok) / \(statuses.count) 条线路正常")
+    }
+}

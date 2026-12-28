@@ -23,12 +23,10 @@ final class Monitor: ObservableObject {
     private var noticeID = 0
     @Published var nextRun: Date?
     @Published var sizeMB: Int { didSet { UserDefaults.standard.set(sizeMB, forKey: "sizeMB") } }
-    /// 首页和状态栏展示的线路
-    @Published var shownID: UUID? { didSet { UserDefaults.standard.set(shownID?.uuidString, forKey: "shownNode") } }
-    var shownNode: Node? { active.first { $0.id == shownID } ?? active.first }
+    /// 首页和状态栏展示的线路：v2rayN 当前使用的那条；它不在监控中时用第一条
+    func shownNode(_ current: String?) -> Node? { active.first { current != nil && (try? VlessLink($0.link).key) == current } ?? active.first }
     private func lastStatus(_ n: Node) -> String? { history[n.id]?.last?.status }
-    var normalCount: Int { active.filter { ["ok", "partial"].contains(lastStatus($0)) }.count }
-    var measuredCount: Int { active.filter { lastStatus($0) != nil }.count }
+    var linesCheck: Check { .lines(active.map(lastStatus)) }
     private var cores: [UUID: XrayCore] = [:]
     private var timer: Timer?
     private var activity: NSObjectProtocol?
@@ -43,8 +41,9 @@ final class Monitor: ObservableObject {
         let s = UserDefaults.standard.integer(forKey: "sizeMB")
         sizeMB = s == 0 ? 5 : s
         signal(SIGPIPE, SIG_IGN)   // 核心意外退出时，写它的标准输入不应拖垮 App
-        shownID = UserDefaults.standard.string(forKey: "shownNode").flatMap { UUID(uuidString: $0) }
         Files.prepare(); Files.reapOrphans()
+        // 避免 App 在后台被系统降频，否则定时检查会被推迟；不影响 Mac 休眠
+        activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "网络监控")
         do { nodes = try Files.loadNodes() }
         catch { canSave = false; notice = "节点文件读取失败，本次不会覆盖它：\(Files.nodes.path)" }
         // 打开程序时默认开启全部监控
@@ -63,17 +62,43 @@ final class Monitor: ObservableObject {
         for l in links {
             do {
                 let v = try VlessLink(l)
-                if nodes.contains(where: { $0.link.components(separatedBy: "#")[0] == l.components(separatedBy: "#")[0] }) {
-                    throw AppError("“\(v.name)” 已经在列表里")
-                }
+                if has(v.key) { throw AppError("“\(v.name)” 已经在列表里") }
                 try await Task.detached { try XrayCore.validate(l) }.value
-                var name = v.name, i = 2
-                while nodes.contains(where: { $0.name == name }) { name = "\(v.name)-\(i)"; i += 1 }
+                let name = uniqueName(v.name)
                 nodes.append(Node(name: name, link: l)); save()
                 notice = "已添加 \(name)" + (v.ignored.isEmpty ? "" : "。链接里的 \(v.ignored.joined(separator: "、")) 参数暂不支持，已忽略，可能连不上")
             } catch { notice = error.localizedDescription; return false }
         }
         return !links.isEmpty
+    }
+
+    private func has(_ key: String) -> Bool { nodes.contains { (try? VlessLink($0.link).key) == key } }
+    private func uniqueName(_ base: String) -> String {
+        var name = base, i = 2
+        while nodes.contains(where: { $0.name == name }) { name = "\(base)-\(i)"; i += 1 }
+        return name
+    }
+
+    /// 导入 v2rayN 里有、这里没有的线路，并开始监控。除线路名外信息都相同的视为同一条
+    func importV2rayN() async {
+        do {
+            let r = try await Task.detached { try V2rayN.lines() }.value
+            var added: [UUID] = [], existed = 0, failed: [String] = []
+            for l in r.lines {
+                guard let v = try? VlessLink(l.link) else { failed.append(l.name); continue }
+                if has(v.key) { existed += 1; continue }
+                do { try await Task.detached { try XrayCore.validate(l.link) }.value } catch { failed.append(l.name); continue }
+                let n = Node(name: uniqueName(v.name), link: l.link)
+                nodes.append(n); added.append(n.id)
+            }
+            save()
+            for id in added { set(id, true) }
+            var t = ["导入 \(added.count) 条"]
+            if existed > 0 { t.append("跳过已有的 \(existed) 条") }
+            if r.unsupported > 0 { t.append("\(r.unsupported) 条不是 VLESS，暂不支持") }
+            if !failed.isEmpty { t.append("无法使用：" + failed.joined(separator: "、")) }
+            notice = t.joined(separator: "，")
+        } catch { notice = error.localizedDescription }
     }
 
     func set(_ id: UUID, _ on: Bool) {
@@ -98,16 +123,9 @@ final class Monitor: ObservableObject {
         do { try Files.saveNodes(nodes) } catch { notice = "保存节点失败：\(error.localizedDescription)" }
     }
     private func stopCore(_ id: UUID) { cores[id]?.stop(); cores[id] = nil }
-    /// 有节点在监控时运行 caffeinate 防止 Mac 休眠（屏幕仍可熄灭），全部停止后关闭；
-    /// 同时避免 App 在后台被降频
+    /// 有节点在监控时运行 caffeinate 防止 Mac 休眠（屏幕仍可熄灭），全部停止后关闭
     private func refreshActivity() {
-        if active.isEmpty {
-            if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
-            stopCaffeinate()
-        } else {
-            if activity == nil { activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "代理网络监控") }
-            startCaffeinate()
-        }
+        if active.isEmpty { stopCaffeinate() } else { startCaffeinate() }
         if nextRun == nil, !active.isEmpty { nextRun = Date() }
     }
 
@@ -353,6 +371,10 @@ struct MonitorView: View {
                 HStack {
                     TextField("粘贴 vless:// 链接", text: $link).textFieldStyle(.roundedBorder).onSubmit(add)
                     Button("添加节点", action: add).disabled(link.isEmpty || adding)
+                    Button("一键从 v2rayN 导入") {
+                        adding = true
+                        Task { await m.importV2rayN(); adding = false }
+                    }.disabled(adding)
                 }
                 if !m.notice.isEmpty { Text(m.notice).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
             }.padding(16)
@@ -360,7 +382,7 @@ struct MonitorView: View {
             if m.nodes.isEmpty {
                 VStack(spacing: 6) {
                     Text("还没有节点").font(.headline)
-                    Text("在 v2rayN 里右键节点，导出分享链接，粘贴到上面。").foregroundStyle(.secondary)
+                    Text("粘贴 vless:// 链接，或一键从 v2rayN 导入。").foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView { VStack(spacing: 12) { ForEach(m.nodes) { NodeCard(m: m, node: $0) } }.padding(16) }
@@ -372,7 +394,7 @@ struct MonitorView: View {
                 Picker("每次测速下载", selection: $m.sizeMB) {
                     ForEach([1, 2, 5, 10, 25], id: \.self) { Text("\($0) MB").tag($0) }
                 }.fixedSize()
-                Text(m.active.isEmpty ? "未在监控" : (m.busy ? "正在测量…" : "每分钟测延迟，每 \(Probe.speedEvery) 次测速一次") + String(format: "，约 %.1f GB/天", m.dailyGB))
+                Text(m.active.isEmpty ? "未在监控" : (m.busy ? "正在测量…" : "每分钟测延迟，每 \(Probe.speedEvery) 分钟测速") + String(format: "，约 %.1f GB/天", m.dailyGB))
                     .font(.callout).foregroundStyle(.secondary).monospacedDigit()
                 Spacer()
                 Button("打开日志文件夹") { NSWorkspace.shared.open(Files.logs) }

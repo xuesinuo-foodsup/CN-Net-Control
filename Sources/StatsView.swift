@@ -51,7 +51,7 @@ struct StatsView: View {
                     }
                     TableColumn("断连时长") { r in Text(r.downTests == 0 ? "–" : "约 \(r.downTests) 分钟").monospacedDigit() }
                 }
-                Text("每分钟测一次延迟，每 \(Probe.speedEvery) 次测速一次。延迟的两个目标都连不上才算断连，连续失败算一次。本机断网和监控程序出错不计入。平均值只算成功的测量。")
+                Text("每分钟测一次延迟，每 \(Probe.speedEvery) 分钟测速一次。延迟的两个目标都连不上才算断连，连续失败算一次。本机断网和监控程序出错不计入。平均值只算成功的测量。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

@@ -7,37 +7,55 @@ struct HomeView: View {
     let openMonitor: () -> Void
     @AppStorage(MenuBar.delayKey) private var showDelay = true
     @AppStorage(MenuBar.speedKey) private var showSpeed = true
-    @AppStorage(MenuBar.v6Key) private var showV6 = false
+    @AppStorage(MenuBar.v6Key) private var showV6 = true
 
     var body: some View {
+        let node = m.shownNode(net.v2rayN?.currentKey)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(m.normalCount) / \(m.active.count)").font(.system(size: 34, weight: .semibold)).monospacedDigit()
-                        .foregroundStyle(m.normalCount < m.measuredCount ? Color.red : Color.primary)
-                    Text("Xray 链接正常 / 监控中").foregroundStyle(.secondary)
-                }
-                line
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("检测").font(.headline)
+                        Spacer()
+                        if let t = net.updated { Text("IPv6 检查于 " + t.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    HStack(alignment: .top, spacing: 24) {
+                        check("IPv6设置", net.ipv6Check)
+                        check("代理延迟", .delay(node.flatMap { m.history[$0.id]?.last }))
+                        check("线路良率", m.linesCheck)
+                    }
+                }.card()
+                line(node)
                 network
                 HStack(spacing: 16) {
                     Text("状态栏显示").foregroundStyle(.secondary)
                     Toggle("延迟", isOn: $showDelay)
                     Toggle("下载速度", isOn: $showSpeed)
-                    Toggle("IPv6", isOn: $showV6)
+                    Toggle("IPv6设置", isOn: $showV6)
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    @ViewBuilder private var line: some View {
+    private func check(_ title: String, _ c: Check) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(c.light.rawValue) \(title)").font(.title3.weight(.medium))
+            Text(c.detail).font(.callout).foregroundStyle(c.light == .red ? Color.red : Color.secondary)
+                .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func line(_ node: Node?) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let n = m.shownNode {
+            if let n = node {
                 HStack(spacing: 8) {
-                    Picker("线路", selection: Binding(get: { n.id }, set: { m.shownID = $0 })) {
-                        ForEach(m.active) { Text($0.name).tag($0.id) }
-                    }.labelsHidden().fixedSize()
+                    Text(n.name).font(.headline)
                     NodeStatus(m: m, node: n)
                     Spacer()
+                    if let k = net.v2rayN?.currentKey {
+                        Text((try? VlessLink(n.link).key) == k ? "v2rayN 当前使用" : "v2rayN 当前线路不在监控中，显示第一条")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 NodeMetrics(m: m, node: n)
             } else {
@@ -96,14 +114,13 @@ extension View {
 enum MenuBar {
     static let delayKey = "menuDelay", speedKey = "menuSpeed", v6Key = "menuIPv6"
 
-    /// 状态栏文字。status 为 nil 表示没有监控中的线路或还没有结果
-    static func title(status: String?, delay: Double?, mbps: Double?, v6: NetInfo.V6,
-                      showDelay: Bool, showSpeed: Bool, showV6: Bool) -> String {
+    /// 状态栏文字：各项不加前缀，用竖线分隔。status 为 nil 表示没有监控中的线路或还没有结果
+    static func title(status: String?, delay: Double?, mbps: Double?, v6: Light, showDelay: Bool, showSpeed: Bool, showV6: Bool) -> String {
         var p: [String] = []
         if showDelay { p.append(status == "fail" ? "断连" : status == "local_down" ? "断网" : delay.map { String(format: "%.0fms", $0) } ?? "–ms") }
-        if showSpeed { p.append("↓" + (mbps.map { String(format: $0 < 10 ? "%.1f" : "%.0f", $0) } ?? "–") + "Mbps") }
-        if showV6 { p.append(v6 == .online ? "IPv6 ✓" : "IPv6 ✗") }
-        return p.joined(separator: " ")
+        if showSpeed { p.append((mbps.map { String(format: $0 < 10 ? "%.1f" : "%.0f", $0) } ?? "–") + "Mbps") }
+        if showV6 { p.append(v6.rawValue) }
+        return p.joined(separator: " | ")
     }
 }
 
@@ -112,11 +129,11 @@ struct MenuBarLabel: View {
     @ObservedObject var net = NetStatus.shared
     @AppStorage(MenuBar.delayKey) private var showDelay = true
     @AppStorage(MenuBar.speedKey) private var showSpeed = true
-    @AppStorage(MenuBar.v6Key) private var showV6 = false
+    @AppStorage(MenuBar.v6Key) private var showV6 = true
     var body: some View {
-        let n = m.shownNode, last = n.flatMap { m.history[$0.id]?.last }
+        let n = m.shownNode(net.v2rayN?.currentKey), last = n.flatMap { m.history[$0.id]?.last }
         let t = MenuBar.title(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps },
-                              v6: net.info.ipv6, showDelay: showDelay, showSpeed: showSpeed, showV6: showV6)
+                              v6: net.ipv6Check.light, showDelay: showDelay, showSpeed: showSpeed, showV6: showV6)
         // 三项都不显示时留一个图标，否则状态栏里就找不到它了
         if t.isEmpty { Image(systemName: "network") } else { Text(t).monospacedDigit() }
     }
@@ -124,22 +141,20 @@ struct MenuBarLabel: View {
 
 struct MenuBarMenu: View {
     @ObservedObject var m = Monitor.shared
+    @ObservedObject var net = NetStatus.shared
     @Environment(\.openWindow) private var openWindow
     @AppStorage(MenuBar.delayKey) private var showDelay = true
     @AppStorage(MenuBar.speedKey) private var showSpeed = true
-    @AppStorage(MenuBar.v6Key) private var showV6 = false
+    @AppStorage(MenuBar.v6Key) private var showV6 = true
     var body: some View {
-        Text("链接正常 \(m.normalCount) / 监控中 \(m.active.count)")
-        if let n = m.shownNode {
-            Picker("显示的线路", selection: Binding(get: { n.id }, set: { m.shownID = $0 })) {
-                ForEach(m.active) { Text($0.name).tag($0.id) }
-            }
-        }
+        if let n = m.shownNode(net.v2rayN?.currentKey) { Text("线路：\(n.name)") }
+        Text("\(net.ipv6Check.light.rawValue) IPv6设置：\(net.ipv6Check.detail)")
+        Text("\(m.linesCheck.light.rawValue) 线路良率：\(m.linesCheck.detail)")
         Divider()
         Section("状态栏显示") {
             Toggle("延迟", isOn: $showDelay)
             Toggle("下载速度", isOn: $showSpeed)
-            Toggle("是否有 IPv6", isOn: $showV6)
+            Toggle("IPv6设置", isOn: $showV6)
         }
         Divider()
         Button("打开主窗口") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }

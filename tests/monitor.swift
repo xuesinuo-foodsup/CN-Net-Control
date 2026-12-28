@@ -37,24 +37,55 @@ import Foundation
             m.shutdown()
         case "fresh":
             let m = Monitor(); await wait(1.5)
-            check("初次安装没有节点，也不监控", m.nodes.isEmpty && m.shownNode == nil && m.normalCount == 0 && caf == 0 && cores == 0)
+            check("初次安装没有节点，也不监控", m.nodes.isEmpty && m.shownNode(nil) == nil && m.linesCheck.light == .none && caf == 0 && cores == 0)
             m.shutdown()
         case "home":
             let m = Monitor(); m.nodes.append(Node(name: "bad", link: "vless://11111111-2222-3333-4444-555555555555@127.0.0.1:1?type=tcp", enabled: true))
-            check("首轮前正常数为 0", m.normalCount == 0 && m.measuredCount == 0 && m.active.count == 3)
-            m.shownID = m.nodes[1].id
-            await round(m); check("正常 2 / 监控 3", m.normalCount == 2 && m.measuredCount == 3)
-            check("展示所选线路", m.shownNode?.id == m.nodes[1].id)
-            m.set(m.nodes[1].id, false); check("所选线路停止后换成仍在监控的", m.shownNode?.id == m.nodes[0].id && m.normalCount == 1)
-            m.shutdown(); UserDefaults.standard.removeObject(forKey: "shownNode")
-            func t(_ s: String?, _ d: Double?, _ v: Double?, _ x: NetInfo.V6, _ a: Bool, _ b: Bool, _ c: Bool) -> String { MenuBar.title(status: s, delay: d, mbps: v, v6: x, showDelay: a, showSpeed: b, showV6: c) }
-            check("状态栏文字", t("ok", 97.6, 21.4, .online, true, true, true) == "98ms ↓21Mbps IPv6 ✓" && t("fail", nil, 7.34, .addressOnly, true, true, true) == "断连 ↓7.3Mbps IPv6 ✗"
-                && t(nil, nil, nil, .none, true, false, false) == "–ms" && t("ok", 1, 1, .online, false, false, false) == "")
+            func k(_ i: Int) -> String? { try? VlessLink(m.nodes[i].link).key }
+            check("首轮前没有结论", m.linesCheck.light == .none)
+            await round(m); check("有通有不通为黄", m.linesCheck == Check(light: .yellow, detail: "2 / 3 条线路正常"))
+            check("展示 v2rayN 当前线路", m.shownNode(k(1))?.id == m.nodes[1].id)
+            check("当前线路不在列表时展示第一条", m.shownNode("x")?.id == m.nodes[0].id && m.shownNode(nil)?.id == m.nodes[0].id)
+            m.set(m.nodes[1].id, false); check("当前线路没在监控时展示第一条", m.shownNode(k(1))?.id == m.nodes[0].id)
+            m.shutdown()
+            func t(_ s: String?, _ d: Double?, _ v: Double?, _ x: Light, _ a: Bool, _ b: Bool, _ c: Bool) -> String { MenuBar.title(status: s, delay: d, mbps: v, v6: x, showDelay: a, showSpeed: b, showV6: c) }
+            check("状态栏文字", t("ok", 97.6, 21.4, .green, true, true, true) == "98ms | 21Mbps | 🟢" && t("fail", nil, 7.34, .red, true, true, true) == "断连 | 7.3Mbps | 🔴"
+                && t(nil, nil, nil, .none, true, false, false) == "–ms" && t("ok", 1, 1, .green, false, false, true) == "🟢" && t("ok", 1, 1, .green, false, false, false) == "")
             check("IP 解析", NetInfo.parseIP("fl=1\nip=1.2.3.4\nts=1", v6: false) == "1.2.3.4" && NetInfo.parseIP("240e:1::5\n", v6: true) == "240e:1::5" && NetInfo.parseIP("<html>", v6: false) == nil)
             check("公网 IPv6 判断", NetInfo.isGlobalV6("240e:3b7::1") && !NetInfo.isGlobalV6("fe80::1") && !NetInfo.isGlobalV6("fd00::1") && !NetInfo.isGlobalV6("2::1"))
             let n = NetInfo.load(), aaaa = Net.resolve("ipv6.ddnspod.com", iface: n.iface, v6: true)
             check("本机网络信息", !n.v4Local.isEmpty && !n.v4Public.isEmpty && n.mac.count == 17 && n.hardwareMac.count == 17, "\(n.kind) IPv6=\(n.ipv6)")
             check("AAAA 查询", aaaa.map { NetInfo.parseIP($0, v6: true) != nil } ?? false, aaaa ?? "")
+        case "v2rayn":
+            // 检测规则
+            func v6(_ has: Bool, _ on: Bool?, _ iface: String = "en0") -> Light {
+                var n = NetInfo(); n.iface = iface; if has { n.v6Local = "240e::1" }
+                return Check.ipv6(n, on.map { V2rayN.Settings(tun: true, ipv6: $0) }).light
+            }
+            check("IPv6 检测四种组合", v6(true, true) == .green && v6(false, false) == .green && v6(true, false) == .red && v6(false, true) == .red)
+            check("读不到设置或未联网时不下结论", v6(true, nil) == .none && v6(false, true, "") == .none)
+            func d(_ ms: Double?, _ st: String = "ok") -> Light { var s = Sample(); s.delayMs = ms; s.status = st; return Check.delay(s).light }
+            check("延迟分档", d(149.9) == .green && d(150) == .yellow && d(999) == .yellow && d(1000) == .red && d(nil, "fail") == .red && d(nil, "local_down") == .red)
+            check("线路良率", Check.lines(["ok", "partial"]).light == .green && Check.lines(["fail", "fail"]).light == .red && Check.lines(["ok", "fail"]).light == .yellow)
+            // 链接转换与去重
+            func same(_ a: String, _ b: String) -> Bool { (try? VlessLink(a).key) == (try? VlessLink(b).key) }
+            let u = "vless://11111111-2222-3333-4444-555555555555@A.com:443?"
+            check("只有名字或写法不同，视为同一条", same(u + "type=tcp&security=tls&sni=a.com&encryption=none&headerType=none#甲", u.lowercased() + "sni=a.com&security=tls&type=raw&allowInsecure=0#乙"))
+            check("参数不同，视为两条", !same(u + "security=tls&sni=a.com", u + "security=tls&sni=b.com") && !same(u + "security=tls", u.replacingOccurrences(of: "443", with: "8443") + "security=tls"))
+            let l = V2rayN.link(["Password": "p+1", "Address": "2001:db8::1", "Port": "443", "Network": "xhttp", "StreamSecurity": "tls", "Alpn": "h2,http/1.1", "Remarks": "a#b",
+                                 "TransportExtra": #"{"Path":"/x?y=1&z","Host":"h.com","XhttpMode":"auto","XhttpExtra":"{\"a\": 1}"}"#])!
+            let x = try! VlessLink(l)
+            check("特殊字符不丢失", x.id == "p+1" && x.host == "2001:db8::1" && x.name == "a#b" && x.q["path"] == "/x?y=1&z" && x.q["alpn"] == "h2,http/1.1" && x.q["extra"] == #"{"a": 1}"#)
+            // 本机真实的 v2rayN 数据
+            let before = try! Data(contentsOf: V2rayN.dir.appendingPathComponent("guiNDB.db")), r = try! V2rayN.lines(), st = V2rayN.settings()
+            check("读到 v2rayN 线路和当前线路", !r.lines.isEmpty && st?.currentKey != nil, "\(r.lines.count) 条 VLESS，TUN=\(st!.tun) IPv6=\(st!.ipv6)")
+            let m = Monitor(), had = m.nodes.count
+            await m.importV2rayN(); print("   ", m.notice)
+            check("只导入没有的，并开始监控", m.nodes.count == r.lines.count && m.active.count == m.nodes.count && had == 2)
+            await m.importV2rayN(); print("   ", m.notice); check("再导入一次不重复", m.nodes.count == r.lines.count)
+            m.setAll(false); while m.busy { await wait(0.05) }
+            check("没有改动 v2rayN 的数据", try! Data(contentsOf: V2rayN.dir.appendingPathComponent("guiNDB.db")) == before)
+            m.shutdown()
         case "missing":
             XrayCore.binary = URL(fileURLWithPath: "/nonexistent/core")
             let m = Monitor(); await round(m)
@@ -87,9 +118,9 @@ import Foundation
             let m = Monitor(); m.nodes.removeLast()
             Net.localCheck = { _ in nil }; let real = Net.primaryInterface(); check("有可用网卡", real != nil)
             Net.localCheck = { _ in 10 }
-            for _ in 0..<22 { await round(m) }
+            for _ in 0..<32 { await round(m) }
             let at = rows().enumerated().filter { !$0.element[9].isEmpty }.map { $0.offset + 1 }
-            check("22 轮里只在第 1、21 轮测速", at == [1, 21] && rows().count == 22, "\(at)")
+            check("32 轮里只在第 1、31 轮测速", at == [1, 31] && rows().count == 32, "\(at)")
             check("延迟都有值", rows().allSatisfy { !$0[8].isEmpty })
             m.shutdown()
         default: bad = true }

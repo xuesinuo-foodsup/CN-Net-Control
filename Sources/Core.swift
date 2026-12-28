@@ -40,6 +40,22 @@ struct VlessLink {
         q.filter { !Self.known.contains($0.key) && !["", "0", "false", "none"].contains($0.value.lowercased()) }.keys.sorted()
     }
 
+    /// 除线路名外的全部信息，写法不同但含义相同的归一，用来判断是不是同一条线路
+    var key: String {
+        var d = q.filter { !$0.value.isEmpty }
+        d["type"] = d["type"] == "raw" ? "tcp" : d["type"] ?? "tcp"
+        d["encryption"] = d["encryption"] ?? "none"; d["security"] = d["security"] ?? "none"
+        if d["headerType"] == "none" { d["headerType"] = nil }
+        if d["type"] == "tcp", d["headerType"] == nil { d["host"] = nil; d["path"] = nil }
+        if d["security"] != "tls" { d["alpn"] = nil }
+        for k in ["insecure", "allowInsecure"] where ["0", "false"].contains(d[k]?.lowercased()) { d[k] = nil }
+        for k in ["extra", "fm"] {   // JSON 的空白和字段顺序不影响含义
+            if let s = d[k], let o = try? JSONSerialization.jsonObject(with: Data(s.utf8)),
+               let j = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .fragmentsAllowed]) { d[k] = String(decoding: j, as: UTF8.self) }
+        }
+        return "\(id)@\(host.lowercased()):\(port)?" + d.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&")
+    }
+
     private func v(_ k: String) -> String? { let x = q[k]; return (x ?? "").isEmpty ? nil : x }
 
     /// 生成只含这个节点的 Xray 配置。所有出站都绑定物理网卡，不经过 v2rayN 的 TUN。
@@ -328,7 +344,7 @@ enum Probe {
     static let delayURL = "https://www.google.com/generate_204"
     static let backupURL = "https://cp.cloudflare.com/generate_204"
     /// 每测这么多次延迟，测一次速度
-    static let speedEvery = 20
+    static let speedEvery = 30
     /// since：距上次测速的有效轮数。所有节点在同一轮测速，便于对比；还没测过速的节点先补测一次
     static func needsSpeed(since: Int, tested: Bool) -> Bool { !tested || since >= speedEvery }
     static func speedURL(_ bytes: Int) -> String { "https://speed.cloudflare.com/__down?bytes=\(bytes)" }

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Network
 import SystemConfiguration
 
@@ -86,25 +86,53 @@ struct NetInfo: Equatable, Sendable {
 final class NetStatus: ObservableObject {
     static let shared = NetStatus()
     @Published var info = NetInfo.local()
+    @Published var v2rayN = V2rayN.settings()
+    var ipv6Check: Check { .ipv6(info, v2rayN) }
     @Published var loading = false
     @Published var updated: Date?
     private let path = NWPathMonitor()
     private var timer: Timer?
     private var pending: Task<Void, Never>?
 
+    private var fileTimer: Timer?
+    private var fileDate: Date?
+
+    /// 重新检查的时机：换网、唤醒、切到前台、每 30 分钟；v2rayN 改了设置或换了线路也会跟上
     init() {
         // 网络切换时会连续触发多次，稍等再查
         path.pathUpdateHandler = { [weak self] _ in Task { @MainActor in self?.refresh(after: 1.5) } }
         path.start(queue: .main)
-        let t = Timer(timeInterval: 600, repeats: true) { [weak self] _ in Task { @MainActor in self?.refresh() } }
-        RunLoop.main.add(t, forMode: .common); timer = t
+        // 唤醒后网卡需要几秒才能拿到地址
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refresh(after: 3) }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        timer = Self.every(1800) { [weak self] in self?.refresh() }
+        fileTimer = Self.every(3) { [weak self] in self?.followV2rayN() }
     }
+    private static func every(_ s: Double, _ f: @escaping @MainActor () -> Void) -> Timer {
+        let t = Timer(timeInterval: s, repeats: true) { _ in Task { @MainActor in f() } }
+        RunLoop.main.add(t, forMode: .common); return t
+    }
+    private func followV2rayN() {
+        let d = (try? FileManager.default.attributesOfItem(atPath: V2rayN.configFile.path))?[.modificationDate] as? Date
+        guard d != fileDate else { return }
+        fileDate = d; loadV2rayN()
+    }
+    private func loadV2rayN() { let s = V2rayN.settings(); if s != v2rayN { v2rayN = s } }
+
     func refresh(after delay: Double = 0) {
         pending?.cancel()
         pending = Task {
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
             guard !Task.isCancelled else { return }
             loading = true
+            // 先用本机信息更新检测结果，不必等公网 IP 查完；网卡没变时保留上次的公网 IP
+            var l = NetInfo.local()
+            if l.iface == info.iface, l.v4Local == info.v4Local, l.v6Local == info.v6Local { l.v4Public = info.v4Public; l.v6Public = info.v6Public }
+            info = l; loadV2rayN()
             let n = await withCheckedContinuation { c in DispatchQueue.global().async { c.resume(returning: NetInfo.load()) } }
             guard !Task.isCancelled else { return }   // 有更新的一次在查，由它收尾
             info = n; updated = Date(); loading = false
