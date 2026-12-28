@@ -18,11 +18,10 @@ struct HomeView: View {
                         Text("检测").font(.headline)
                         Spacer()
                         if let t = net.updated { Text("IPv6 检查于 " + t.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary) }
+                        Button { Floating.shared.enter() } label: { Label("悬浮窗", systemImage: "pip.enter") }.help("收起主窗口，用半透明小窗浮在所有 App 上方")
                     }
                     HStack(alignment: .top, spacing: 24) {
-                        check("IPv6设置", net.ipv6Check)
-                        check("代理延迟", .delay(node.flatMap { m.latest($0.id) }))
-                        check("线路良率", m.linesCheck)
+                        ForEach(Check.all(m, net, node), id: \.title) { check($0.title, $0.check) }
                     }
                 }.card()
                 line(node)
@@ -112,6 +111,13 @@ extension View {
     }
 }
 
+extension Check {
+    /// 首页和悬浮窗展示的三项检测
+    @MainActor static func all(_ m: Monitor, _ net: NetStatus, _ node: Node?) -> [(title: String, check: Check)] {
+        [("IPv6设置", net.ipv6Check), ("代理延迟", .delay(node.flatMap { m.latest($0.id) })), ("线路良率", m.linesCheck)]
+    }
+}
+
 // MARK: - 状态栏
 
 enum MenuBar {
@@ -189,6 +195,7 @@ struct MenuBarLabel: View {
 struct MenuBarMenu: View {
     @ObservedObject var m = Monitor.shared
     @ObservedObject var net = NetStatus.shared
+    @ObservedObject var floating = Floating.shared
     @Environment(\.openWindow) private var openWindow
     @AppStorage(MenuBar.delayKey) private var showDelay = true
     @AppStorage(MenuBar.speedKey) private var showSpeed = true
@@ -205,6 +212,7 @@ struct MenuBarMenu: View {
         }
         LoginToggle()
         Divider()
+        if floating.on { Button("关闭悬浮窗") { floating.close() } } else { Button("悬浮窗") { floating.enter() } }
         Button("打开主窗口") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
         Button("退出 CN Net Control") { NSApp.terminate(nil) }
     }

@@ -37,7 +37,7 @@ final class Monitor: ObservableObject {
     private var sinceSpeed = Probe.speedEvery       // 距上次测速的有效轮数，首轮就测
     private var epoch: [UUID: Int] = [:]            // 每次开关加一，用来识别测量途中被开关过的节点
     private var canSave = true
-    nonisolated static let keep = 60
+    nonisolated static let keep = 240, keepSpeed = keep / Probe.speedEvery   // 约 4 小时
 
     init() {
         let s = UserDefaults.standard.integer(forKey: "sizeMB")
@@ -60,14 +60,14 @@ final class Monitor: ObservableObject {
     /// 从日志恢复折线图。读日志期间可能已有新结果，接在后面
     private func restoreHistory() async {
         let list = nodes
-        let r = await bg { Files.recent(list, keep: Self.keep) }
-        func merge(_ old: [Sample], _ new: [Sample]?) -> [Sample] {
+        let r = await bg { Files.recent(list, keep: Self.keep, keepSpeed: Self.keepSpeed) }
+        func merge(_ old: [Sample], _ new: [Sample]?, _ keep: Int) -> [Sample] {
             let new = new ?? [], start = new.first?.time ?? .distantFuture
-            return Array((old.filter { $0.time < start.addingTimeInterval(-1) } + new).suffix(Self.keep))
+            return Array((old.filter { $0.time < start.addingTimeInterval(-1) } + new).suffix(keep))
         }
         for (id, v) in r where nodes.contains(where: { $0.id == id }) {
-            if !v.all.isEmpty { history[id] = merge(v.all, history[id]) }
-            if !v.speed.isEmpty { speeds[id] = merge(v.speed, speeds[id]) }
+            if !v.all.isEmpty { history[id] = merge(v.all, history[id], Self.keep) }
+            if !v.speed.isEmpty { speeds[id] = merge(v.speed, speeds[id], Self.keepSpeed) }
         }
     }
 
@@ -265,7 +265,7 @@ final class Monitor: ObservableObject {
             if history[n.id]!.count > Self.keep { history[n.id]!.removeFirst() }
             if speedNodes.contains(where: { $0.id == n.id }), s.status != "local_down", s.status != "app_error" {
                 speeds[n.id, default: []].append(s)
-                if speeds[n.id]!.count > Self.keep { speeds[n.id]!.removeFirst() }
+                if speeds[n.id]!.count > Self.keepSpeed { speeds[n.id]!.removeFirst() }
             }
         }
     }
@@ -273,17 +273,21 @@ final class Monitor: ObservableObject {
 
 // MARK: - 界面
 
+/// 折线图。横轴共 Monitor.keep 格，每格一轮测量，最右边是最近一轮；两张图用同样的格子，所以时间区间一致
 struct Spark: View {
-    let values: [Double?]; let color: Color
+    struct Point: Equatable { let slot: Int; let value: Double? }
+    let points: [Point]; let color: Color; let height: CGFloat
+    /// 把历史里符合条件的轮次放到对应的格子
+    static func points(_ h: [Sample], _ value: KeyPath<Sample, Double?>, where on: (Sample) -> Bool = { _ in true }) -> [Point] {
+        h.enumerated().compactMap { i, s in on(s) ? Point(slot: Monitor.keep - h.count + i, value: s[keyPath: value]) : nil }
+    }
     var body: some View {
         Canvas { ctx, size in
-            let top = max(values.compactMap { $0 }.max() ?? 1, 0.001) * 1.1
-            let step = size.width / CGFloat(Monitor.keep - 1)
-            let x0 = size.width - CGFloat(values.count - 1) * step
+            let top = max(points.compactMap(\.value).max() ?? 1, 0.001) * 1.1
             var p = Path(), drawing = false
-            for (i, v) in values.enumerated() {
-                let x = x0 + CGFloat(i) * step
-                if let v {
+            for q in points {
+                let x = 1 + (size.width - 2) * CGFloat(q.slot) / CGFloat(Monitor.keep - 1)
+                if let v = q.value {
                     let pt = CGPoint(x: x, y: size.height * (1 - v / top))
                     if drawing { p.addLine(to: pt) } else { p.move(to: pt); p.addLine(to: CGPoint(x: x + 0.5, y: pt.y)) }
                     drawing = true
@@ -294,23 +298,61 @@ struct Spark: View {
             }
             ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
         }
-        .frame(height: 34)
+        .frame(height: height)
     }
 }
 
 struct Metric: View {
-    let title: String, value: String, unit: String, detail: String
-    let values: [Double?]; let color: Color
+    let title: String, value: String, unit: String, detail: String, help: String
+    let points: [Spark.Point]; let color: Color; let compact: Bool
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: compact ? 1 : 4) {
+            Text(title).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(value).font(.system(size: 24, weight: .semibold)).monospacedDigit()
-                Text(unit).font(.caption).foregroundStyle(.secondary)
+                Text(value).font(.system(size: compact ? 15 : 24, weight: .semibold)).monospacedDigit()
+                Text(unit).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary)
             }
-            Spark(values: values, color: color)
-            Text(detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-        }.frame(maxWidth: .infinity, alignment: .leading)
+            Spark(points: points, color: color, height: compact ? 24 : 34)
+            Text(detail).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary).monospacedDigit()
+        }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).help(help)
+    }
+}
+
+/// 两列按 4:1 分宽
+struct FourToOne: Layout {
+    let spacing: CGFloat
+    private func widths(_ w: CGFloat) -> [CGFloat] { let u = max(w - spacing, 0) / 5; return [u * 4, u] }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let w = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 600, height: 0)).width
+        let h = zip(subviews, widths(w)).map { $0.sizeThatFits(ProposedViewSize(width: $1, height: nil)).height }.max() ?? 0
+        return CGSize(width: w, height: h)
+    }
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = b.minX
+        for (s, w) in zip(subviews, widths(b.width)) { s.place(at: CGPoint(x: x, y: b.minY), proposal: ProposedViewSize(width: w, height: b.height)); x += w + spacing }
+    }
+}
+
+/// 延迟和下载速度的数值与折线图，主窗口和悬浮窗共用
+struct NodeCharts: View {
+    @ObservedObject var m: Monitor
+    let node: Node; let compact: Bool
+    private func clock(_ d: Date) -> String { d.formatted(date: Calendar.current.isDateInToday(d) ? .omitted : .abbreviated, time: .shortened) }
+    private func stats(_ v: [Double]) -> String {
+        guard !v.isEmpty else { return "暂无数据" }
+        return String(format: "平均 %.0f · 最低 %.0f · 最高 %.0f", v.reduce(0, +) / Double(v.count), v.min()!, v.max()!)
+    }
+    var body: some View {
+        let h = m.history[node.id] ?? [], last = m.latest(node.id), sp = m.speeds[node.id]?.last
+        let range = h.first.map { " · " + clock($0.time) + " 至 " + clock(h.last!.time) } ?? ""
+        let tested = h.filter(\.tested).compactMap(\.mbps), when = sp.map { clock($0.time) + " 测" } ?? "暂无数据"
+        let delay = stats(h.compactMap(\.delayMs)) + range
+        FourToOne(spacing: compact ? 10 : 24) {
+            Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: delay, help: delay,
+                   points: Spark.points(h, \.delayMs), color: .blue, compact: compact)
+            Metric(title: "下载速度", value: sp?.mbps.map { String(format: compact && $0 >= 10 ? "%.0f" : "%.1f", $0) } ?? "–", unit: "Mbps", detail: when,
+                   help: stats(tested) + " · 最近一次 " + when, points: Spark.points(h, \.mbps, where: \.tested), color: .teal, compact: compact)
+        }
     }
 }
 
@@ -343,20 +385,10 @@ struct NodeStatus: View {
 struct NodeMetrics: View {
     @ObservedObject var m: Monitor
     let node: Node
-    private func stats(_ v: [Double]) -> String {
-        guard !v.isEmpty else { return "暂无数据" }
-        return String(format: "平均 %.0f · 最低 %.0f · 最高 %.0f", v.reduce(0, +) / Double(v.count), v.min()!, v.max()!)
-    }
     var body: some View {
-        let h = m.history[node.id] ?? [], last = m.latest(node.id), sp = m.speeds[node.id] ?? []
+        let h = m.history[node.id] ?? [], last = m.latest(node.id)
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 24) {
-                Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms",
-                       detail: stats(h.compactMap(\.delayMs)), values: h.map(\.delayMs), color: .blue)
-                Metric(title: "下载速度", value: sp.last?.mbps.map { String(format: "%.1f", $0) } ?? "–", unit: "Mbps",
-                       detail: stats(sp.compactMap(\.mbps)) + (sp.last.map { " · " + $0.time.formatted(date: Calendar.current.isDateInToday($0.time) ? .omitted : .abbreviated, time: .shortened) + " 测" } ?? ""),
-                       values: sp.map(\.mbps), color: .teal)
-            }
+            NodeCharts(m: m, node: node, compact: false)
             HStack {
                 Text(last.map { "最近一次 " + $0.time.formatted(date: .omitted, time: .standard) } ?? "还没有测量")
                 if let t = last?.tcpMs { Text(String(format: "· 直连服务器 %.0f ms", t)) }
@@ -494,6 +526,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { NSApp.windows.filter { $0.canBecomeMain }.forEach { $0.close() } }
         }
         MainActor.assumeIsolated { LoginItem.shared.enableOnce(); Notifier.shared.start() }
+        // 只用于测试
+        if UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["float"] != nil { DispatchQueue.main.async { Floating.shared.enter() } }
+    }
+    // 只剩悬浮窗时，点程序坞图标也要能打开主窗口
+    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if s.windows.contains(where: { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }) { return true }
+        MainActor.assumeIsolated { Notifier.shared.openMain?() }; return false
     }
     func applicationDidBecomeActive(_ n: Notification) { MainActor.assumeIsolated { LoginItem.shared.refresh() } }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
