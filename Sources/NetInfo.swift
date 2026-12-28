@@ -209,7 +209,9 @@ final class NetStatus: ObservableObject {
     private func followV2rayN() {
         let on = V2rayN.running(); if on != v2rayNRunning { v2rayNRunning = on }
         let d = (try? FileManager.default.attributesOfItem(atPath: V2rayN.configFile.path))?[.modificationDate] as? Date
-        guard d != fileDate else { return }
+        // TUN 启动、停止时设置文件不一定变，所以网卡也要看
+        let up = v2rayN.map { $0.tunWanted && V2rayN.tunUp($0.tunAddress) }
+        guard d != fileDate || up != v2rayN?.tun else { return }
         fileDate = d
         let old = v2rayN; loadV2rayN()
         // 改了 TUN 设置，之前的泄露结论作废；等 TUN 重启好再测

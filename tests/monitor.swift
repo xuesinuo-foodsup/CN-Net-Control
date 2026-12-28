@@ -166,8 +166,8 @@ import Foundation
         case "logic":         // 纯逻辑，不联网、不需要 Xray 和 v2rayN
             check("数据不足时靠右对齐", Spark.points([Sample(), Sample()], \.delayMs).map(\.slot) == [238, 239])
             typealias L = Light
-            let rule: [([L], L)] = [([.green, .green, .green], .green), ([.green, .yellow, .green], .green), ([.green, .yellow, .yellow], .yellow), ([.yellow, .yellow, .yellow], .yellow),
-                                    ([.red, .green, .green], .red), ([.yellow, .yellow, .red], .red), ([.none, .yellow, .none], .green)]
+            let rule: [([L], L)] = [([.green, .green, .green], .green), ([.green, .yellow, .green], .yellow), ([.green, .yellow, .yellow], .yellow), ([.yellow, .yellow, .yellow], .yellow),
+                                    ([.red, .green, .green], .red), ([.yellow, .yellow, .red], .red), ([.none, .yellow, .none], .yellow), ([.none, .green, .none], .green)]
             check("悬浮窗底色规则", rule.allSatisfy { Check.overall($0.0) == $0.1 })
             func t(_ s: String?, _ d: Double?, _ v: Double?, _ x: Light, _ a: Bool, _ b: Bool, _ c: Bool, isp: String? = nil) -> [MenuBar.Item] { MenuBar.items(status: s, delay: d, mbps: v, lights: c ? [("IPv6", x)] : [], isp: isp ?? "", showDelay: a, showSpeed: b, showISP: isp != nil) }
             typealias I = MenuBar.Item
@@ -214,7 +214,12 @@ import Foundation
             func lk(_ l: K, _ on: Bool = true, tun: Bool = true) -> Light { var n = NetInfo(); n.iface = "en0"; n.v6Local = "2001:db8::1"; n.leak = l; return Check.ipv6(n, V2rayN.Settings(tun: tun, ipv6: on)).light }
             check("设置正确但实测泄露为红，没有结论时不影响", lk(.leak) == .red && lk(.safe) == .green && lk(.unknown) == .green && lk(.safe, false) == .red && lk(.tunOff, tun: false) == .green)
             func tn(_ run: Bool, _ on: Bool?) -> Light { Check.tun(running: run, on.map { V2rayN.Settings(tun: $0) }).light }
-            check("Tun 灯：没运行为黄，运行没开为红，开了为绿", tn(false, true) == .yellow && tn(false, nil) == .yellow && tn(true, false) == .red && tn(true, true) == .green && tn(true, nil) == .none)
+            check("Tun 灯：没运行、没开都为红，开了为绿", tn(false, true) == .red && tn(false, nil) == .red && tn(true, false) == .red && tn(true, true) == .green && tn(true, nil) == .none)
+            // v2rayN 刚打开：设置里 TUN 开着，但虚拟网卡还没建立（用一个本机不会有的网段模拟）
+            func cfg(_ on: Bool) -> V2rayN.Settings? { V2rayN.settings(Data("{\"TunModeItem\":{\"EnableTun\":\(on),\"EnableIPv6Address\":false,\"IPv4Address\":\"203.0.113.1/30\"}}".utf8)) }
+            check("设置里开着但 TUN 没启动，为红", cfg(true)?.tunWanted == true && cfg(true)?.tun == false && Check.tun(running: true, cfg(true)) == Check(light: .red, detail: "v2rayN 正在运行，但 Tun 模式还没有启动") && Check.tun(running: true, cfg(false)).detail.hasSuffix("没有开启"))
+            func sub(_ ip: String, _ c: String) -> Bool { var a = in_addr(); inet_pton(AF_INET, ip, &a); return V2rayN.inSubnet(a, c) }
+            check("TUN 网段判断", sub("172.18.0.2", V2rayN.defaultTunAddress) && !sub("172.18.0.5", V2rayN.defaultTunAddress) && !sub("100.64.0.1", V2rayN.defaultTunAddress) && sub("10.1.2.3", "10.1.0.1/16") && !sub("1.1.1.1", "oops"))
             check("网络灯", [NetStatus.Link.unknown, .noInterface, .unreachable, .online].map { Check.network($0).light } == [.none, .red, .red, .green])
         case "link":
             nonisolated(unsafe) var calls = 0, answer: @Sendable (Int) -> Double? = { _ in 10 }

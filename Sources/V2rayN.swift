@@ -13,19 +13,42 @@ enum V2rayN {
         NSWorkspace.shared.runningApplications.contains { !$0.isTerminated && ($0.bundleIdentifier == "2dust.v2rayN" || $0.executableURL?.lastPathComponent == "v2rayN") }
     }
 
+    static let defaultTunAddress = "172.18.0.1/30"
+    /// 有没有 v2rayN 建立的 TUN 网卡：名字是 utun 开头，IPv4 在它设置的网段里。其他 VPN 的网段不同，不会混淆
+    static func tunUp(_ cidr: String) -> Bool {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let head else { return false }
+        defer { freeifaddrs(head) }
+        return sequence(first: head, next: { $0.pointee.ifa_next }).contains { p in
+            guard let a = p.pointee.ifa_addr, a.pointee.sa_family == UInt8(AF_INET), p.pointee.ifa_flags & UInt32(IFF_UP) != 0,
+                  String(cString: p.pointee.ifa_name).hasPrefix("utun") else { return false }
+            return a.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { inSubnet($0.pointee.sin_addr, cidr) }
+        }
+    }
+    static func inSubnet(_ ip: in_addr, _ cidr: String) -> Bool {
+        let p = cidr.split(separator: "/"), bits = p.count > 1 ? Int(p[1]) ?? 30 : 30
+        var n = in_addr()
+        guard let f = p.first, inet_pton(AF_INET, String(f), &n) == 1, (1...32).contains(bits) else { return false }
+        return (UInt32(bigEndian: ip.s_addr) ^ UInt32(bigEndian: n.s_addr)) >> UInt32(32 - bits) == 0
+    }
+
     struct Settings: Equatable, Sendable {
-        var tun = false           // 是否开启了 TUN
+        var tun = false           // TUN 是否真的在工作：设置里开着，并且虚拟网卡已经建立
+        var tunWanted = false     // 设置里的 TUN 开关。v2rayN 会记住上次的值，刚打开还没启动 TUN 时它也是开着的
+        var tunAddress = V2rayN.defaultTunAddress
         var ipv6 = false          // TUN 模式设置里的「启用 IPv6」
         var currentKey: String?   // 当前使用的线路，与 VlessLink.key 对应
     }
     struct Line: Sendable { let id: String, name: String, link: String }
 
     /// 没装 v2rayN、或设置文件读不懂时返回 nil
-    static func settings() -> Settings? {
-        guard let d = try? Data(contentsOf: configFile),
-              let g = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+    static func settings() -> Settings? { (try? Data(contentsOf: configFile)).flatMap(settings) }
+    static func settings(_ d: Data) -> Settings? {
+        guard let g = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let t = g["TunModeItem"] as? [String: Any] else { return nil }
-        var s = Settings(tun: t["EnableTun"] as? Bool ?? false, ipv6: t["EnableIPv6Address"] as? Bool ?? false)
+        var s = Settings(tunWanted: t["EnableTun"] as? Bool ?? false, ipv6: t["EnableIPv6Address"] as? Bool ?? false)
+        if let a = t["IPv4Address"] as? String, !a.isEmpty { s.tunAddress = a }
+        s.tun = s.tunWanted && tunUp(s.tunAddress)
         if let id = g["IndexId"] as? String, let l = try? lines().lines.first(where: { $0.id == id }) {
             s.currentKey = try? VlessLink(l.link).key
         }
@@ -91,16 +114,16 @@ enum Light: String, Sendable { case green = "🟢", yellow = "🟡", red = "🔴
 struct Check: Equatable, Sendable {
     var light = Light.none, detail = ""
 
-    /// 整体状态：有红灯为红，没有红灯且至少两个黄灯为黄，其余视为正常
+    /// 整体状态：有红灯为红，没有红灯但有黄灯为黄，其余视为正常
     static func overall(_ l: [Light]) -> Light {
-        l.contains(.red) ? .red : l.filter { $0 == .yellow }.count >= 2 ? .yellow : .green
+        l.contains(.red) ? .red : l.contains(.yellow) ? .yellow : .green
     }
 
-    /// 软件没开为黄，开了但没开 TUN 为红
+    /// TUN 真的在工作才为绿；软件没开、没开 TUN、设置里开着但没启动都为红
     static func tun(running: Bool, _ s: V2rayN.Settings?) -> Check {
-        guard running else { return Check(light: .yellow, detail: "v2rayN 没有运行") }
+        guard running else { return Check(light: .red, detail: "v2rayN 没有运行") }
         guard let s else { return Check(detail: "没有读到 v2rayN 的设置") }
-        return s.tun ? Check(light: .green, detail: "v2rayN 已开启 Tun 模式") : Check(light: .red, detail: "v2rayN 正在运行，但没有开启 Tun 模式")
+        return s.tun ? Check(light: .green, detail: "v2rayN 已开启 Tun 模式") : Check(light: .red, detail: "v2rayN 正在运行，但 Tun 模式" + (s.tunWanted ? "还没有启动" : "没有开启"))
     }
     static func network(_ l: NetStatus.Link) -> Check {
         switch l {
