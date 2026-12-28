@@ -40,6 +40,10 @@ struct HomeView: View {
                         Text("状态栏指示灯").foregroundStyle(.secondary)
                         ForEach(MenuBar.lights, id: \.key) { LightToggle(name: $0.name, key: $0.key) }
                     }
+                    HStack(spacing: 16) {
+                        Text("悬浮窗透明度").foregroundStyle(.secondary)
+                        ClarityPicker().pickerStyle(.segmented).labelsHidden().fixedSize()
+                    }
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }

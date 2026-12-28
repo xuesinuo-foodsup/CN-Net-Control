@@ -215,6 +215,8 @@ import Foundation
             check("设置正确但实测泄露为红，没有结论时不影响", lk(.leak) == .red && lk(.safe) == .green && lk(.unknown) == .green && lk(.safe, false) == .red && lk(.tunOff, tun: false) == .green)
             func tn(_ run: Bool, _ on: Bool?) -> Light { Check.tun(running: run, on.map { V2rayN.Settings(tun: $0) }).light }
             check("Tun 灯：没运行、没开都为红，开了为绿", tn(false, true) == .red && tn(false, nil) == .red && tn(true, false) == .red && tn(true, true) == .green && tn(true, nil) == .none)
+            let cl = Clarity.allCases
+            check("透明度五档，默认同以前，越往后越透", cl.count == 5 && Clarity.standard.blur == 0.7 && zip(cl, cl.dropFirst()).allSatisfy { $0.blur >= $1.blur } && cl.map(\.name).first == "不透明" && Clarity(stored: 0) == .medium && Clarity(stored: 5) == .highest)
             // v2rayN 刚打开：设置里 TUN 开着，但虚拟网卡还没建立（用一个本机不会有的网段模拟）
             func cfg(_ on: Bool) -> V2rayN.Settings? { V2rayN.settings(Data("{\"TunModeItem\":{\"EnableTun\":\(on),\"EnableIPv6Address\":false,\"IPv4Address\":\"203.0.113.1/30\"}}".utf8)) }
             check("设置里开着但 TUN 没启动，为红", cfg(true)?.tunWanted == true && cfg(true)?.tun == false && Check.tun(running: true, cfg(true)) == Check(light: .red, detail: "v2rayN 正在运行，但 Tun 模式还没有启动") && Check.tun(running: true, cfg(false)).detail.hasSuffix("没有开启"))

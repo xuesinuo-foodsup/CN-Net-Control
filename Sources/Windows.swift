@@ -81,6 +81,27 @@ import SwiftUI
     }
 }
 
+/// 悬浮窗背景的透明度。只影响背景，文字、图表和状态底色不变淡
+enum Clarity: Int, CaseIterable {
+    case opaque = 1, low, medium, high, highest
+    static let key = "floatClarity", standard = Clarity.medium
+    /// 存的值不认识时用标准档
+    init(stored: Int) { self = Clarity(rawValue: stored) ?? .standard }
+    var name: String { ["不透明", "低", "中", "高", "最高"][rawValue - 1] }
+    /// 毛玻璃的浓度。中档与 1.15 及以前相同；不透明档另加纯色底
+    var blur: Double { [1, 1, 0.7, 0.4, 0.15][rawValue - 1] }
+}
+
+/// 五档选择，首页和悬浮窗右键菜单共用
+struct ClarityPicker: View {
+    @AppStorage(Clarity.key) private var level = Clarity.standard.rawValue
+    var body: some View {
+        Picker("悬浮窗透明度", selection: Binding(get: { Clarity(stored: level).rawValue }, set: { level = $0 })) {
+            ForEach(Clarity.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
+        }
+    }
+}
+
 private struct Blur: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let v = NSVisualEffectView(); v.material = .hudWindow; v.blendingMode = .behindWindow; v.state = .active; return v
@@ -92,6 +113,7 @@ struct FloatingView: View {
     static let width: CGFloat = 340
     @ObservedObject var m = Monitor.shared
     @ObservedObject var net = NetStatus.shared
+    @AppStorage(Clarity.key) private var level = Clarity.standard.rawValue
     @State private var grab: (mouse: NSPoint, origin: NSPoint)?
 
     var body: some View {
@@ -125,10 +147,15 @@ struct FloatingView: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(width: Self.width, alignment: .leading)
-        .background { ZStack { Blur().opacity(0.7); tint(Check.overall(checks.map(\.check.light))) } }
+        .background { ZStack {
+            Blur().opacity(Clarity(stored: level).blur)
+            if Clarity(stored: level) == .opaque { Color(nsColor: .windowBackgroundColor) }
+            tint(Check.overall(checks.map(\.check.light)))
+        } }
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.12)))
         .contentShape(Rectangle())
+        .contextMenu { ClarityPicker().pickerStyle(.inline) }
         .gesture(DragGesture(minimumDistance: 2).onChanged { _ in
             // 按鼠标在屏幕上的位移来移动；用手势自带的坐标会随窗口一起动，产生抖动
             guard let p = Windows.shared.panel else { return }
