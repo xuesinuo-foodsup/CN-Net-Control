@@ -190,7 +190,7 @@ import Foundation
             check("IPv6 检测四种组合", v6(true, true) == .green && v6(false, false) == .green && v6(true, false) == .red && v6(false, true) == .red)
             check("读不到设置或未联网时不下结论", v6(true, nil) == .none && v6(false, true, "") == .none)
             func d(_ ms: Double?, _ st: String = "ok") -> Light { var s = Sample(); s.delayMs = ms; s.status = st; return Check.delay(s).light }
-            check("延迟分档", d(149.9) == .green && d(150) == .yellow && d(999) == .yellow && d(1000) == .red && d(nil, "fail") == .red && d(nil, "local_down") == .red)
+            check("延迟分档", d(199.9) == .green && d(200) == .yellow && d(799.9) == .yellow && d(800) == .red && d(nil, "fail") == .red && d(nil, "local_down") == .red)
             check("线路良率", Check.lines(["ok", "partial"]).light == .green && Check.lines(["fail", "fail"]).light == .red && Check.lines(["ok", "fail"]).light == .yellow)
             // 链接转换与去重
             func same(_ a: String, _ b: String) -> Bool { (try? VlessLink(a).key) == (try? VlessLink(b).key) }
