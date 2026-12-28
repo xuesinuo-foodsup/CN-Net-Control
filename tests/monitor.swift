@@ -39,6 +39,25 @@ import Foundation
             let m = Monitor(); await wait(1.5)
             check("初次安装没有节点，也不监控", m.nodes.isEmpty && m.shownNode(nil) == nil && m.linesCheck.light == .none && caf == 0 && cores == 0)
             m.shutdown()
+        case "rename":
+            Files.prepare()
+            let ns = try! Files.loadNodes(), a = ns[0], b = ns[1], now = Date()
+            for (i, n) in [a, b, a, a].enumerated() {
+                var s = Sample(); s.time = now.addingTimeInterval(Double(i) * 60 - 600); s.node = n.name; s.server = n.server; s.delayMs = 100; try! Files.append(s)
+            }
+            var m = Monitor(); m.setAll(false); while m.busy { await wait(0.05) }; await wait(0.5)
+            check("拒绝空名和重名", m.rename(a.id, to: "  ") != nil && m.rename(a.id, to: b.name) != nil && m.nodes[0].name == a.name)
+            check("改名两次", m.rename(a.id, to: " 新加坡 ") == nil && m.rename(a.id, to: "SG|主,\"线\"") == nil && m.nodes[0].name == "SG|主,\"线\"")
+            check("旧名不能给别的线路用", m.rename(b.id, to: a.name) != nil)
+            func st() -> [NodeStats] { let d = Stats.lastDays(2); return try! Stats.load(from: d.0, to: d.1, nodes: m.nodes) }
+            check("统计并入新名", st().map(\.node) == [m.nodes[0].name, b.name] && st().map(\.tests) == [3, 1], "\(st().map(\.tests))")
+            m.move(b.id, to: 0); check("置顶，统计页顺序一致", m.nodes.map(\.id) == [b.id, a.id] && st().map(\.node).first == b.name)
+            m.move(b.id, to: 5); m.move(a.id, to: -1); check("越界不动", m.nodes.map(\.id) == [b.id, a.id])
+            m.shutdown()
+            m = Monitor(); m.nextRun = nil; await wait(1)
+            check("重启后名称、顺序、折线图都保留", m.nodes.map(\.id) == [b.id, a.id] && m.nodes[1].name == "SG|主,\"线\"" && m.history[a.id]?.count == 3)
+            check("改回原名", m.rename(a.id, to: a.name) == nil && st().first { $0.node == a.name }?.tests == 3)
+            m.shutdown()
         case "restore":
             // 昨天 50 条、今天 40 条旧记录，每 10 条带一次测速；最后一条在 1 小时前
             Files.prepare()

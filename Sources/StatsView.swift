@@ -9,7 +9,7 @@ struct StatsView: View {
     @State private var error = ""
     @State private var loaded = false
 
-    private struct Query: Equatable { let range: Int, from: Date, to: String, run: Date? }
+    private struct Query: Equatable { let range: Int, from: Date, to: String, run: Date?, names: [String] }
     private var to: Date { pickedTo ?? Date() }
     private var toBinding: Binding<Date> {
         Binding(get: { to }, set: { pickedTo = Calendar.current.isDateInToday($0) ? nil : $0 })
@@ -58,9 +58,9 @@ struct StatsView: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // 切换时间段、或每轮测完后重新统计
-        .task(id: Query(range: range, from: from, to: Stats.dayString(to), run: m.nextRun)) {
-            let p = period
-            let r = await Task.detached(priority: .userInitiated) { Result { try Stats.load(from: p.0, to: p.1) } }.value
+        .task(id: Query(range: range, from: from, to: Stats.dayString(to), run: m.nextRun, names: m.nodes.map(\.name))) {
+            let p = period, nodes = m.nodes
+            let r = await Task.detached(priority: .userInitiated) { Result { try Stats.load(from: p.0, to: p.1, nodes: nodes) } }.value
             guard !Task.isCancelled else { return }
             switch r {
             case .success(let v): rows = v; error = ""

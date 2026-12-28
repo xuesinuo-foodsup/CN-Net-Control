@@ -31,7 +31,10 @@ enum Stats {
         (Calendar.current.date(byAdding: .day, value: 1 - n, to: now)!, now)
     }
 
-    static func load(from: Date, to: Date, dir: URL = Files.logs) throws -> [NodeStats] {
+    static func load(from: Date, to: Date, dir: URL = Files.logs, nodes: [Node] = []) throws -> [NodeStats] {
+        // 改过名的线路，旧名字下的记录并入现在的名字
+        var renamed: [String: String] = [:]
+        for n in nodes { for o in n.oldNames ?? [] { renamed[o + "|" + n.server] = n.name } }
         let lo = "proxy-\(dayString(from)).csv", hi = "proxy-\(dayString(to)).csv"
         guard FileManager.default.fileExists(atPath: dir.path) else { return [] }
         let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
@@ -43,8 +46,8 @@ enum Stats {
             for line in text.split(whereSeparator: \.isNewline) {
                 let c = fields(line)
                 guard c.count == 14, let t = c[0].first, t.isNumber else { continue }   // 跳过表头和写了一半的行
-                let key = c[1] + "|" + c[2]
-                var s = all[key] ?? NodeStats(node: c[1], server: c[2])
+                let name = renamed[c[1] + "|" + c[2]] ?? c[1], key = name + "|" + c[2]
+                var s = all[key] ?? NodeStats(node: name, server: c[2])
                 // 本机断网、监控程序出错都不是节点的问题；也不打断或增加断连。
                 // 1.2 及以前把程序出错也记成 fail，特征是 error 里没有“延迟：”
                 if c[4] == "local_down" || c[4] == "app_error" || (c[4] == "fail" && !c[13].contains("延迟：")) { s.localDown += 1; all[key] = s; continue }
@@ -61,7 +64,9 @@ enum Stats {
                 all[key] = s
             }
         }
-        return all.values.sorted { $0.id < $1.id }
+        // 与监控页顺序一致，已删除的线路排在后面
+        let order = Dictionary(nodes.enumerated().map { ($1.name + "|" + $1.server, $0) }, uniquingKeysWith: { a, _ in a })
+        return all.values.sorted { (order[$0.id] ?? .max, $0.id) < (order[$1.id] ?? .max, $1.id) }
     }
 
     static func fields(_ line: Substring) -> [String] {

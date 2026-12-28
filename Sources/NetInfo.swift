@@ -87,6 +87,7 @@ final class NetStatus: ObservableObject {
     static let shared = NetStatus()
     @Published var info = NetInfo.local()
     @Published var v2rayN = V2rayN.settings()
+    func isCurrent(_ n: Node) -> Bool { v2rayN?.currentKey.map { $0 == (try? VlessLink(n.link).key) } ?? false }
     var ipv6Check: Check { .ipv6(info, v2rayN) }
     @Published var loading = false
     @Published var updated: Date?

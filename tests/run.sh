@@ -15,7 +15,7 @@ run() {
   PROXYMONITOR_HOME="$h" "$W/mon" "$W/testcore" "$1" > "$W/$1.out" 2>&1; echo "退出码 $?" >> "$W/$1.out"
 }
 "$W/unit" "$W/testcore" "$SRC" > "$W/unit.out" 2>&1; echo "退出码 $?" >> "$W/unit.out"
-L="fresh restore home v2rayn caffeinate missing orphan toggle localdrop cadence"
+L="fresh rename restore home v2rayn caffeinate missing orphan toggle localdrop cadence"
 P=(); for n in $L; do run "$n" & P+=($!); done; wait "${P[@]}"
 for n in unit $L; do echo "== $n"; cat "$W/$n.out"; done | tee "$W/all" | grep -vE "PASS (Xray 接受|拒绝坏链接)"
 if grep -qE "^FAIL|退出码 [1-9]" "$W/all"; then echo "有失败"; exit 1; else echo "全部通过：$(grep -c ^PASS "$W/all") 项"; fi

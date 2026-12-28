@@ -50,10 +50,11 @@ struct HomeView: View {
             if let n = node {
                 HStack(spacing: 8) {
                     Text(n.name).font(.headline)
+                    if net.isCurrent(n) { CurrentTag() }
                     NodeStatus(m: m, node: n)
                     Spacer()
-                    if let k = net.v2rayN?.currentKey {
-                        Text((try? VlessLink(n.link).key) == k ? "v2rayN 当前使用" : "v2rayN 当前线路不在监控中，显示第一条")
+                    if net.v2rayN?.currentKey != nil, !net.isCurrent(n) {
+                        Text("v2rayN 当前线路不在监控中，显示第一条")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

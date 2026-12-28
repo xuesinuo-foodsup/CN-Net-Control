@@ -10,6 +10,11 @@ struct Node: Codable, Identifiable, Equatable {
     var name: String
     var link: String
     var enabled = false
+    /// 用过的旧名字。日志按名字记录，靠它把改名前的历史接上
+    var oldNames: [String]?
+
+    var server: String { (try? VlessLink(link)).map { "\($0.host):\($0.port)" } ?? "" }
+    var allNames: [String] { [name] + (oldNames ?? []) }
 }
 
 struct VlessLink {
@@ -443,9 +448,9 @@ enum Files {
         try h.seekToEnd(); try h.write(contentsOf: Data((s.csv + "\n").utf8))
     }
     /// 从日志取回每个节点最近 keep 次结果和最近 keep 次测速，用来在启动时恢复折线图。最多往前找 days 天
-    static func recent(_ nodes: [(id: UUID, name: String, server: String)], keep: Int, days: Int = 4) -> [UUID: (all: [Sample], speed: [Sample])] {
+    static func recent(_ nodes: [Node], keep: Int, days: Int = 4) -> [UUID: (all: [Sample], speed: [Sample])] {
         var out: [UUID: (all: [Sample], speed: [Sample])] = [:], ids: [String: UUID] = [:]
-        for n in nodes { out[n.id] = ([], []); ids[n.name + "|" + n.server] = n.id }
+        for n in nodes { out[n.id] = ([], []); for k in n.allNames { ids[k + "|" + n.server] = n.id } }
         let first = "proxy-\(Stats.dayString(Stats.lastDays(days).0)).csv"
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: logs.path)) ?? [])
             .filter { $0.hasPrefix("proxy-") && $0.hasSuffix(".csv") && $0 >= first }.sorted(by: >)

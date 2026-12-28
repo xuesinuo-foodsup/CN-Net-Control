@@ -59,7 +59,7 @@ final class Monitor: ObservableObject {
 
     /// 从日志恢复折线图。读日志期间可能已有新结果，接在后面
     private func restoreHistory() async {
-        let list = nodes.compactMap { n in (try? VlessLink(n.link)).map { (id: n.id, name: n.name, server: "\($0.host):\($0.port)") } }
+        let list = nodes
         let r = await bg { Files.recent(list, keep: Self.keep) }
         func merge(_ old: [Sample], _ new: [Sample]?) -> [Sample] {
             let new = new ?? [], start = new.first?.time ?? .distantFuture
@@ -92,8 +92,25 @@ final class Monitor: ObservableObject {
     private func has(_ key: String) -> Bool { nodes.contains { (try? VlessLink($0.link).key) == key } }
     private func uniqueName(_ base: String) -> String {
         var name = base, i = 2
-        while nodes.contains(where: { $0.name == name }) { name = "\(base)-\(i)"; i += 1 }
+        while nodes.contains(where: { $0.allNames.contains(name) }) { name = "\(base)-\(i)"; i += 1 }
         return name
+    }
+
+    /// 返回错误提示，成功时返回 nil
+    func rename(_ id: UUID, to raw: String) -> String? {
+        let name = raw.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard let i = nodes.firstIndex(where: { $0.id == id }) else { return nil }
+        if name.isEmpty { return "名称不能为空" }
+        if name == nodes[i].name { return nil }
+        // 别的线路用过的旧名也不行，否则历史记录会混在一起
+        if nodes.contains(where: { $0.id != id && $0.allNames.contains(name) }) { return "“\(name)” 已被其他线路使用或曾经使用过" }
+        nodes[i].oldNames = nodes[i].allNames.filter { $0 != name }
+        nodes[i].name = name
+        save(); return nil
+    }
+    func move(_ id: UUID, to index: Int) {
+        guard let i = nodes.firstIndex(where: { $0.id == id }), nodes.indices.contains(index), i != index else { return }
+        nodes.insert(nodes.remove(at: i), at: index); save()
     }
 
     /// 导入 v2rayN 里有、这里没有的线路，并开始监控。除线路名外信息都相同的视为同一条
@@ -350,22 +367,49 @@ struct NodeMetrics: View {
     }
 }
 
+/// v2rayN 当前使用的线路
+struct CurrentTag: View {
+    var body: some View {
+        Text("当前").font(.caption.weight(.medium)).foregroundStyle(.white)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Capsule().fill(Color.accentColor)).help("v2rayN 当前使用的线路")
+    }
+}
+
 struct NodeCard: View {
     @ObservedObject var m: Monitor
     let node: Node
+    @ObservedObject var net = NetStatus.shared
     @State private var confirm = false
+    @State private var renaming = false
+    @State private var newName = ""
+    private func icon(_ image: String, _ help: String, _ off: Bool = false, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) { Image(systemName: image) }.buttonStyle(.borderless).help(help).accessibilityLabel(help).disabled(off)
+    }
+    private func rename() { if let e = m.rename(node.id, to: newName) { m.notice = e } }
     var body: some View {
+        let i = m.nodes.firstIndex(of: node) ?? 0
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text(node.name).font(.headline)
+                Text(node.name).font(.headline).lineLimit(1)
+                if net.isCurrent(node) { CurrentTag() }
+                icon("pencil", "重命名") { newName = node.name; renaming = true }
                 NodeStatus(m: m, node: node)
                 Spacer()
                 Toggle("监控", isOn: Binding(get: { node.enabled }, set: { m.set(node.id, $0) })).toggleStyle(.switch)
-                Button { confirm = true } label: { Image(systemName: "trash") }.buttonStyle(.borderless).help("删除节点")
+                icon("arrow.up.to.line", "置顶", i == 0) { withAnimation { m.move(node.id, to: 0) } }
+                icon("arrow.up", "上移", i == 0) { withAnimation { m.move(node.id, to: i - 1) } }
+                icon("arrow.down", "下移", i == m.nodes.count - 1) { withAnimation { m.move(node.id, to: i + 1) } }
+                icon("trash", "删除节点") { confirm = true }
             }
             NodeMetrics(m: m, node: node)
         }
         .card()
+        .alert("重命名线路", isPresented: $renaming) {
+            TextField("名称", text: $newName).onSubmit(rename)
+            Button("保存", action: rename)
+            Button("取消", role: .cancel) {}
+        } message: { Text("历史记录和统计会跟随新名称。") }
         .confirmationDialog("删除“\(node.name)”？已写入的日志会保留。", isPresented: $confirm) {
             Button("删除", role: .destructive) { m.remove(node.id) }
             Button("取消", role: .cancel) {}
