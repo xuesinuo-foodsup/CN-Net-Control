@@ -9,6 +9,7 @@ struct HomeView: View {
     @AppStorage(MenuBar.delayKey) private var showDelay = true
     @AppStorage(MenuBar.speedKey) private var showSpeed = true
     @AppStorage(MenuBar.v6Key) private var showV6 = true
+    @AppStorage(MenuBar.ispKey) private var showISP = true
 
     var body: some View {
         let node = m.shownNode(net.v2rayN?.currentKey)
@@ -32,6 +33,7 @@ struct HomeView: View {
                     Toggle("延迟", isOn: $showDelay)
                     Toggle("下载速度", isOn: $showSpeed)
                     Toggle("IPv6设置", isOn: $showV6)
+                    Toggle("运营商", isOn: $showISP)
                     Spacer()
                     LoginToggle()
                 }
@@ -82,6 +84,7 @@ struct HomeView: View {
                 Button("刷新") { net.refresh() }.disabled(net.loading)
             }
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 20, verticalSpacing: 8) {
+                row("运营商", value(i.isp))
                 row("IPv6", i.ipv6 == .online ? "支持" : i.ipv6 == .addressOnly ? (net.loading ? "正在检测…" : "有地址，但连不上 IPv6 网络") : "不支持",
                     color: i.ipv6 == .online ? .green : .secondary)
                 row("公网 IPv4", value(i.v4Public))
@@ -89,12 +92,21 @@ struct HomeView: View {
                 if i.ipv6 != .none {
                     row("公网 IPv6", value(i.v6Public))
                     row("本机 IPv6", i.v6Local)
+                    row("IPv6 泄露实测", leak.0, color: leak.1)
                 }
                 row("网卡 MAC", i.mac.isEmpty ? "无" : i.mac)
                 // Wi-Fi 开启“专用无线局域网地址”时，对外用的 MAC 与硬件不同
                 if !i.hardwareMac.isEmpty, i.hardwareMac != i.mac { row("硬件 MAC", i.hardwareMac) }
             }
         }.card()
+    }
+    private var leak: (String, Color) {
+        switch net.info.leak {
+        case .safe: return ("没有泄露", .green)
+        case .leak: return ("泄露：不走 TUN，对方能看到本机真实 IPv6", .red)
+        case .tunOff: return ("TUN 未开启，没有测", .secondary)
+        case .unknown: return (net.loading ? "正在检测…" : "测不出结论", .secondary)
+        }
     }
     private func value(_ s: String) -> String { !s.isEmpty ? s : (net.loading || net.updated == nil ? "正在查询…" : "查询失败") }
     private func row(_ k: String, _ v: String, color: Color = .primary) -> some View {
@@ -122,17 +134,19 @@ extension Check {
 // MARK: - 状态栏
 
 enum MenuBar {
-    static let delayKey = "menuDelay", speedKey = "menuSpeed", v6Key = "menuIPv6"
+    static let delayKey = "menuDelay", speedKey = "menuSpeed", v6Key = "menuIPv6", ispKey = "menuISP"
 
     /// 一项：上面是数值或圆点，下面是单位
     struct Item: Equatable { var top = ""; var light: Light?; var unit: String }
 
     /// status 为 nil 表示没有监控中的线路或还没有结果
-    static func items(status: String?, delay: Double?, mbps: Double?, v6: Light, showDelay: Bool, showSpeed: Bool, showV6: Bool) -> [Item] {
+    static func items(status: String?, delay: Double?, mbps: Double?, v6: Light, isp: String, showDelay: Bool, showSpeed: Bool, showV6: Bool, showISP: Bool) -> [Item] {
         var p: [Item] = []
         if showDelay { p.append(Item(top: status == "fail" ? "断连" : status == "local_down" ? "断网" : delay.map { String(format: "%.0f", $0) } ?? "–", unit: "ms")) }
         if showSpeed { p.append(Item(top: mbps.map { String(format: $0 < 10 ? "%.1f" : "%.0f", $0) } ?? "–", unit: "Mbps")) }
         if showV6 { p.append(Item(light: v6, unit: "IPv6")) }
+        // 国外运营商的名字可能很长，状态栏放不下
+        if showISP { p.append(Item(top: isp.isEmpty ? "–" : isp.count > 8 ? isp.prefix(7) + "…" : isp, unit: "运营商")) }
         return p
     }
 
@@ -197,11 +211,11 @@ extension Light {
         let m = Monitor.shared, net = NetStatus.shared, d = UserDefaults.standard
         func on(_ k: String) -> Bool { d.object(forKey: k) as? Bool ?? true }
         let n = m.shownNode(net.v2rayN?.currentKey), last = n.flatMap { m.latest($0.id) }
-        let t = MenuBar.items(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps }, v6: net.ipv6Check.light,
-                              showDelay: on(MenuBar.delayKey), showSpeed: on(MenuBar.speedKey), showV6: on(MenuBar.v6Key))
+        let t = MenuBar.items(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps }, v6: net.ipv6Check.light, isp: net.info.isp,
+                              showDelay: on(MenuBar.delayKey), showSpeed: on(MenuBar.speedKey), showV6: on(MenuBar.v6Key), showISP: on(MenuBar.ispKey))
         guard t != shown else { return }
         shown = t
-        // 三项都不显示时留一个图标，否则状态栏里就找不到它了
+        // 全都不显示时留一个图标，否则状态栏里就找不到它了
         item?.button?.image = t.isEmpty ? NSImage(systemSymbolName: "network", accessibilityDescription: "CN Net Control") : MenuBar.image(t)
     }
 

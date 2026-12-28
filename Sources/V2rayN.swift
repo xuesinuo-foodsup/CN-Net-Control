@@ -96,6 +96,7 @@ struct Check: Equatable, Sendable {
         guard let s else { return Check(detail: "没有读到 v2rayN 的设置") }
         guard !n.iface.isEmpty else { return Check(detail: "本机未联网") }
         let has = n.ipv6 != .none, off = s.tun ? "" : "（TUN 当前未开启）"
+        if has, s.ipv6, s.tun, n.leak == .leak { return Check(light: .red, detail: "v2rayN 已启用 IPv6，但实测本机真实 IPv6 仍会泄露，请检查 TUN 是否生效") }
         if has == s.ipv6 { return Check(light: .green, detail: (has ? "本机有 IPv6，v2rayN 已启用" : "本机没有 IPv6，v2rayN 已关闭") + off) }
         return Check(light: .red, detail: (has ? "本机有 IPv6，请在 v2rayN 的 Tun 模式设置中开启「启用 IPv6」"
                                                : "本机没有 IPv6，请在 v2rayN 的 Tun 模式设置中关闭「启用 IPv6」") + off)

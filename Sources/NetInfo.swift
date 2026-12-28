@@ -9,6 +9,10 @@ struct NetInfo: Equatable, Sendable {
     var v4Local = "", v4Public = ""
     var v6Local = "", v6Public = ""
     var mac = "", hardwareMac = ""
+    var isp = ""              // 运营商，没查到时为空
+    /// 实测 IPv6 是否绕过 TUN。safe 没有泄露，unknown 还没测或测不出结论，tunOff 没开 TUN 不用测
+    enum Leak: Equatable, Sendable { case unknown, tunOff, safe, leak }
+    var leak = Leak.unknown
     var ipv6: V6 { !v6Public.isEmpty ? .online : (v6Local.isEmpty ? .none : .addressOnly) }
 
     /// 只读本机信息，不联网
@@ -49,28 +53,87 @@ struct NetInfo: Equatable, Sendable {
     /// 公网单播地址 2000::/3；排除 fe80 链路本地和 fc/fd 私有地址
     static func isGlobalV6(_ s: String) -> Bool { s.contains(":") && (s.first == "2" || s.first == "3") && s.prefix(while: { $0 != ":" }).count == 4 }
 
-    static func load() -> NetInfo {
+    /// tun：v2rayN 是否开启了 TUN，没开时不做泄露实测
+    static func load(tun: Bool) -> NetInfo {
         var n = local()
         guard !n.iface.isEmpty else { return n }
         n.v4Public = publicIP(v6: false, iface: n.iface) ?? ""
-        if !n.v6Local.isEmpty { n.v6Public = publicIP(v6: true, iface: n.iface) ?? "" }
+        n.isp = carrier(iface: n.iface)
+        if !n.v6Local.isEmpty {
+            n.v6Public = publicIP(v6: true, iface: n.iface) ?? ""
+            n.leak = probeLeak(n, tun: tun)
+            // 切换网络或 TUN 重启的瞬间会短暂直连，隔几秒再测仍然泄露才算
+            if n.leak == .leak { sleep(3); n.leak = probeLeak(n, tun: tun) }
+        }
         return n
     }
 
+    /// iface 为 nil 时走系统默认路由，和普通程序一样会进 TUN
+    private static func fetch(_ host: String, _ path: String, ip: String, v6: Bool, iface: String?) -> Data? {
+        let p = Process(), o = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/curl"); p.environment = [:]
+        p.arguments = ["-q", "-s", "-f", "-m", "5", v6 ? "-6" : "-4", "--noproxy", "*"] + (iface.map { ["--interface", $0] } ?? [])
+            + ["--resolve", "\(host):443:\(v6 ? "[\(ip)]" : ip)", "https://\(host)\(path)"]
+        p.standardOutput = o; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        let d = o.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+        return p.terminationStatus == 0 ? d : nil
+    }
+
+    private static let trace = (host: "www.cloudflare.com", path: "/cdn-cgi/trace")
     private static func publicIP(v6: Bool, iface: String) -> String? {
-        for (host, path) in [(v6 ? "ipv6.ddnspod.com" : "ipv4.ddnspod.com", "/"), ("www.cloudflare.com", "/cdn-cgi/trace")] {
-            guard let ip = Net.resolve(host, iface: iface, v6: v6) else { continue }
-            let p = Process(), o = Pipe()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/curl"); p.environment = [:]
-            p.arguments = ["-q", "-s", "-m", "5", v6 ? "-6" : "-4", "--noproxy", "*", "--interface", iface,
-                           "--resolve", "\(host):443:\(v6 ? "[\(ip)]" : ip)", "https://\(host)\(path)"]
-            p.standardOutput = o; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
-            guard (try? p.run()) != nil else { continue }
-            let t = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
-            if let r = parseIP(t, v6: v6) { return r }
+        for (host, path) in [(v6 ? "ipv6.ddnspod.com" : "ipv4.ddnspod.com", "/"), trace] {
+            guard let ip = Net.resolve(host, iface: iface, v6: v6), let d = fetch(host, path, ip: ip, v6: v6, iface: iface) else { continue }
+            if let r = parseIP(String(decoding: d, as: UTF8.self), v6: v6) { return r }
         }
         return nil
     }
+
+    // MARK: 运营商
+
+    private static func carrier(iface: String) -> String {
+        for (host, path) in [("myip.ipip.net", "/json"), ("whois.pconline.com.cn", "/ipJson.jsp?json=true")] {
+            guard let ip = Net.resolve(host, iface: iface), let d = fetch(host, path, ip: ip, v6: false, iface: iface) else { continue }
+            let r = parseCarrier(d); if !r.isEmpty { return r }
+        }
+        return ""
+    }
+    /// 两个来源的格式：ipip 的 location 最后一项；pconline（GBK 编码）的 addr 里空格后面的部分
+    static func parseCarrier(_ d: Data) -> String {
+        let gbk = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        guard let t = String(data: d, encoding: .utf8) ?? String(data: d, encoding: gbk),
+              let o = try? JSONSerialization.jsonObject(with: Data(t.utf8)) as? [String: Any] else { return "" }
+        if let l = (o["data"] as? [String: Any])?["location"] as? [String] { return l.count == 5 ? shortCarrier(l[4]) : "" }
+        guard let a = o["addr"] as? String, let sp = a.firstIndex(of: " ") else { return "" }
+        return shortCarrier(String(a[sp...]))
+    }
+    /// 国内运营商统一成简称，同一家在日志里只有一种写法；其他原样保留
+    static func shortCarrier(_ raw: String) -> String {
+        let s = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return ["电信", "联通", "移动", "铁通", "广电", "教育网"].first { s.contains($0) } ?? s
+    }
+
+    // MARK: IPv6 泄露实测
+
+    /// 用默认路由访问 Cloudflare，看对方见到的 IPv6 是不是本机的。不用国内网站测：v2rayN 的分流规则本来就让它们直连
+    private static func probeLeak(_ n: NetInfo, tun: Bool) -> Leak {
+        guard tun else { return .tunOff }
+        guard let ip = Net.resolve(trace.host, iface: n.iface, v6: true) else { return .unknown }
+        func seen(_ iface: String?) -> String? { fetch(trace.host, trace.path, ip: ip, v6: true, iface: iface).flatMap { parseIP(String(decoding: $0, as: UTF8.self), v6: true) } }
+        return judgeLeak(own: [n.v6Local, n.v6Public], exit: seen(nil), direct: { seen(n.iface) != nil })
+    }
+    /// exit 为默认路由的出口地址，nil 表示没连通。没连通时，只有直连能通才说明是被 TUN 拦下，否则可能只是网络问题
+    static func judgeLeak(own: [String], exit: String?, direct: () -> Bool) -> Leak {
+        guard let exit else { return direct() ? .safe : .unknown }
+        // 同一台机器会有多个临时地址，前 64 位相同就是同一个网络
+        guard let e = prefix64(exit) else { return .unknown }
+        return own.contains { prefix64($0) == e } ? .leak : .safe
+    }
+    static func prefix64(_ s: String) -> [UInt8]? {
+        var a = in6_addr()
+        return inet_pton(AF_INET6, s, &a) == 1 ? withUnsafeBytes(of: a) { Array($0.prefix(8)) } : nil
+    }
+
     /// 返回内容可能是纯 IP，也可能是 Cloudflare 的 key=value
     static func parseIP(_ t: String, v6: Bool) -> String? {
         for l in t.split(whereSeparator: \.isNewline) {
@@ -120,7 +183,10 @@ final class NetStatus: ObservableObject {
     private func followV2rayN() {
         let d = (try? FileManager.default.attributesOfItem(atPath: V2rayN.configFile.path))?[.modificationDate] as? Date
         guard d != fileDate else { return }
-        fileDate = d; loadV2rayN()
+        fileDate = d
+        let old = v2rayN; loadV2rayN()
+        // 改了 TUN 设置，之前的泄露结论作废；等 TUN 重启好再测
+        if old?.tun != v2rayN?.tun || old?.ipv6 != v2rayN?.ipv6 { info.leak = .unknown; refresh(after: 5) }
     }
     private func loadV2rayN() { let s = V2rayN.settings(); if s != v2rayN { v2rayN = s } }
 
@@ -132,11 +198,15 @@ final class NetStatus: ObservableObject {
             loading = true
             // 先用本机信息更新检测结果，不必等公网 IP 查完；网卡没变时保留上次的公网 IP
             var l = NetInfo.local()
-            if l.iface == info.iface, l.v4Local == info.v4Local, l.v6Local == info.v6Local { l.v4Public = info.v4Public; l.v6Public = info.v6Public }
+            if l.iface == info.iface, l.v4Local == info.v4Local, l.v6Local == info.v6Local { l.v4Public = info.v4Public; l.v6Public = info.v6Public; l.isp = info.isp; l.leak = info.leak }
             info = l; loadV2rayN()
-            let n = await withCheckedContinuation { c in DispatchQueue.global().async { c.resume(returning: NetInfo.load()) } }
+            let tun = v2rayN?.tun ?? false
+            var n = await withCheckedContinuation { c in DispatchQueue.global().async { c.resume(returning: NetInfo.load(tun: tun)) } }
             guard !Task.isCancelled else { return }   // 有更新的一次在查，由它收尾
+            // 公网 IP 没变，运营商就没变，偶尔查询失败时沿用
+            if n.isp.isEmpty, !n.v4Public.isEmpty, n.v4Public == info.v4Public { n.isp = info.isp }
             info = n; updated = Date(); loading = false
+            if n.isp.isEmpty, !n.iface.isEmpty { refresh(after: 60) }   // 没查到运营商，日志会缺这一项，一分钟后再试
         }
     }
 }

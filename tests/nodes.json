@@ -1,0 +1,4 @@
+[
+ {"id":"00000000-0000-0000-0000-000000000001","name":"虚构甲","enabled":false,"link":"vless://11111111-2222-3333-4444-555555555555@a.example.com:443?type=tcp&security=tls#虚构甲"},
+ {"id":"00000000-0000-0000-0000-000000000002","name":"虚构乙","enabled":false,"link":"vless://11111111-2222-3333-4444-555555555555@b.example.com:443?type=ws&security=tls#虚构乙"}
+]

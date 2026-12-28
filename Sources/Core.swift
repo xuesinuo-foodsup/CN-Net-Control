@@ -266,6 +266,19 @@ final class XrayCore {
         for p in live.values where p.isRunning { p.terminate() }
         live = [:]; savePids()
     }
+    /// 核心版本，如 26.11.9；读不到时为空。只运行一次
+    static let version: String = {
+        let p = Process(), o = Pipe()
+        p.executableURL = binary; p.arguments = ["version"]
+        p.standardOutput = o; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return "" }
+        let t = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
+        return parseVersion(t)
+    }()
+    static func parseVersion(_ t: String) -> String {
+        let w = t.split(whereSeparator: \.isWhitespace)
+        return w.count > 1 && w[0] == "Xray" ? String(w[1]) : ""
+    }
     var alive: Bool { proc.isRunning }
     var pid: Int32 { proc.processIdentifier }
 
@@ -334,8 +347,14 @@ struct Sample: Identifiable {
     var bytes = 0
     var seconds: Double?
     var error = ""
+    var isp = ""                 // 本地网络的运营商，没查到时为空
+    var app = "", xray = ""      // 本程序和 Xray 核心的版本
 
-    static let header = "time,node,server,server_ip,status,local_ms,tcp_ms,first_ms,delay_ms,speed_mbps,bytes,download_sec,interface,error"
+    /// 1.10 及以前的表头。新字段只加在最后，旧日志照样能读
+    static let oldHeader = "time,node,server,server_ip,status,local_ms,tcp_ms,first_ms,delay_ms,speed_mbps,bytes,download_sec,interface,error"
+    static let header = oldHeader + ",isp,app_version,xray_version"
+    /// 一行的字段数对不对；写了一半的行、表头以外的内容不算
+    static func complete(_ fields: [String]) -> Bool { fields.count == 14 || fields.count == 17 }
     static let iso: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter(); f.timeZone = .current; return f
     }()
@@ -343,7 +362,7 @@ struct Sample: Identifiable {
         func n(_ v: Double?, _ d: Int = 1) -> String { v.map { String(format: "%.\(d)f", $0) } ?? "" }
         func s(_ v: String) -> String { "\"" + v.replacingOccurrences(of: "\"", with: "\"\"").replacingOccurrences(of: "\n", with: " ") + "\"" }
         return [Self.iso.string(from: time), s(node), s(server), ip, status, n(localMs), n(tcpMs), n(firstMs), n(delayMs),
-                n(mbps, 2), String(bytes), n(seconds, 3), iface, s(error)].joined(separator: ",")
+                n(mbps, 2), String(bytes), n(seconds, 3), iface, s(error), s(isp), app, xray].joined(separator: ",")
     }
 }
 
@@ -443,12 +462,20 @@ enum Files {
         try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
+    nonisolated(unsafe) private static var checked: URL?
+    /// 升级当天的日志已有旧表头，换成新的，其余内容不动
+    static func upgradeHeader(_ u: URL) throws {
+        let d = try Data(contentsOf: u), old = Data(("\u{FEFF}" + Sample.oldHeader + "\n").utf8)
+        guard d.starts(with: old) else { return }
+        try (Data(("\u{FEFF}" + Sample.header + "\n").utf8) + d.dropFirst(old.count)).write(to: u, options: .atomic)
+    }
     static func append(_ s: Sample) throws {
         let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"
         let u = logs.appendingPathComponent("proxy-\(f.string(from: s.time)).csv")
         if !FileManager.default.fileExists(atPath: u.path) {
             try Data(("\u{FEFF}" + Sample.header + "\n").utf8).write(to: u)
-        }
+        } else if checked != u { try upgradeHeader(u) }
+        checked = u
         let h = try FileHandle(forWritingTo: u); defer { try? h.close() }
         try h.seekToEnd(); try h.write(contentsOf: Data((s.csv + "\n").utf8))
     }
@@ -464,10 +491,11 @@ enum Files {
             guard let d = try? Data(contentsOf: logs.appendingPathComponent(f)) else { continue }
             for line in String(decoding: d, as: UTF8.self).split(whereSeparator: \.isNewline).reversed() {
                 let c = Stats.fields(line)
-                guard c.count == 14, let id = ids[c[1] + "|" + c[2]], let t = Sample.iso.date(from: c[0]) else { continue }
+                guard Sample.complete(c), let id = ids[c[1] + "|" + c[2]], let t = Sample.iso.date(from: c[0]) else { continue }
                 var s = Sample(); s.time = t; s.node = c[1]; s.server = c[2]; s.ip = c[3]; s.status = c[4]
                 s.localMs = Double(c[5]); s.tcpMs = Double(c[6]); s.firstMs = Double(c[7]); s.delayMs = Double(c[8]); s.mbps = Double(c[9])
                 s.bytes = Int(c[10]) ?? 0; s.seconds = Double(c[11]); s.iface = c[12]; s.error = c[13]
+                if c.count == 17 { s.isp = c[14]; s.app = c[15]; s.xray = c[16] }
                 if out[id]!.all.count < keep { out[id]!.all.append(s) }
                 if out[id]!.speed.count < keepSpeed, s.tested { out[id]!.speed.append(s) }
             }

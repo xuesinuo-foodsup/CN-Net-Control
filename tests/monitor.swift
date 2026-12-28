@@ -42,12 +42,7 @@ import Foundation
             m.shutdown()
         case "float":
             _ = NSApplication.shared
-            check("数据不足时靠右对齐", Spark.points([Sample(), Sample()], \.delayMs).map(\.slot) == [238, 239])
             Files.store.removePersistentDomain(forName: "local.proxymonitor.test")
-            typealias L = Light
-            let rule: [([L], L)] = [([.green, .green, .green], .green), ([.green, .yellow, .green], .green), ([.green, .yellow, .yellow], .yellow), ([.yellow, .yellow, .yellow], .yellow),
-                                    ([.red, .green, .green], .red), ([.yellow, .yellow, .red], .red), ([.none, .yellow, .none], .green)]
-            check("悬浮窗底色规则", rule.allSatisfy { Check.overall($0.0) == $0.1 })
             let f = Windows.shared
             func up() -> [Bool] { [f.window?.isVisible ?? false, f.panel?.isVisible ?? false] }
             f.open(); await wait(0.8); check("首次打开主窗口", up() == [true, false] && f.window!.frame.width >= 780, "\(f.window!.frame.size)")
@@ -107,7 +102,7 @@ import Foundation
             check("拒绝空名和重名", m.rename(a.id, to: "  ") != nil && m.rename(a.id, to: b.name) != nil && m.nodes[0].name == a.name)
             check("改名两次", m.rename(a.id, to: " 新加坡 ") == nil && m.rename(a.id, to: "SG|主,\"线\"") == nil && m.nodes[0].name == "SG|主,\"线\"")
             check("旧名不能给别的线路用", m.rename(b.id, to: a.name) != nil)
-            func st() -> [NodeStats] { let d = Stats.lastDays(2); return try! Stats.load(from: d.0, to: d.1, nodes: m.nodes) }
+            func st() -> [NodeStats] { let d = Stats.lastDays(2); return try! Stats.load(from: d.0, to: d.1, nodes: m.nodes).nodes }
             check("统计并入新名", st().map(\.node) == [m.nodes[0].name, b.name] && st().map(\.tests) == [3, 1], "\(st().map(\.tests))")
             m.move(b.id, to: 0); check("置顶，统计页顺序一致", m.nodes.map(\.id) == [b.id, a.id] && st().map(\.node).first == b.name)
             m.move(b.id, to: 5); m.move(a.id, to: -1); check("越界不动", m.nodes.map(\.id) == [b.id, a.id])
@@ -146,19 +141,38 @@ import Foundation
             check("当前线路不在列表时展示第一条", m.shownNode("x")?.id == m.nodes[0].id && m.shownNode(nil)?.id == m.nodes[0].id)
             m.set(m.nodes[1].id, false); check("当前线路没在监控时展示第一条", m.shownNode(k(1))?.id == m.nodes[0].id)
             m.shutdown()
-            func t(_ s: String?, _ d: Double?, _ v: Double?, _ x: Light, _ a: Bool, _ b: Bool, _ c: Bool) -> [MenuBar.Item] { MenuBar.items(status: s, delay: d, mbps: v, v6: x, showDelay: a, showSpeed: b, showV6: c) }
+            let n = NetInfo.load(tun: V2rayN.settings()?.tun ?? false), aaaa = Net.resolve("ipv6.ddnspod.com", iface: n.iface, v6: true)
+            check("本机网络信息", !n.v4Local.isEmpty && !n.v4Public.isEmpty && n.mac.count == 17 && n.hardwareMac.count == 17, "\(n.kind) IPv6=\(n.ipv6)")
+            check("查到运营商", !n.isp.isEmpty, "\(n.isp) 泄露实测=\(n.leak)")
+            check("AAAA 查询", aaaa.map { NetInfo.parseIP($0, v6: true) != nil } ?? false, aaaa ?? "")
+        case "v2rayn":
+            // 本机真实的 v2rayN 数据
+            let before = try! Data(contentsOf: V2rayN.dir.appendingPathComponent("guiNDB.db")), r = try! V2rayN.lines(), st = V2rayN.settings()
+            check("读到 v2rayN 线路和当前线路", !r.lines.isEmpty && st?.currentKey != nil, "\(r.lines.count) 条 VLESS，TUN=\(st!.tun) IPv6=\(st!.ipv6)")
+            let m = Monitor(), had = m.nodes.count
+            await m.importV2rayN(); print("   ", m.notice)
+            check("只导入没有的，并开始监控", m.nodes.count == r.lines.count && m.active.count == m.nodes.count && had == 2)
+            await m.importV2rayN(); print("   ", m.notice); check("再导入一次不重复", m.nodes.count == r.lines.count)
+            m.setAll(false); while m.busy { await wait(0.05) }
+            check("没有改动 v2rayN 的数据", try! Data(contentsOf: V2rayN.dir.appendingPathComponent("guiNDB.db")) == before)
+            m.shutdown()
+        case "logic":         // 纯逻辑，不联网、不需要 Xray 和 v2rayN
+            check("数据不足时靠右对齐", Spark.points([Sample(), Sample()], \.delayMs).map(\.slot) == [238, 239])
+            typealias L = Light
+            let rule: [([L], L)] = [([.green, .green, .green], .green), ([.green, .yellow, .green], .green), ([.green, .yellow, .yellow], .yellow), ([.yellow, .yellow, .yellow], .yellow),
+                                    ([.red, .green, .green], .red), ([.yellow, .yellow, .red], .red), ([.none, .yellow, .none], .green)]
+            check("悬浮窗底色规则", rule.allSatisfy { Check.overall($0.0) == $0.1 })
+            func t(_ s: String?, _ d: Double?, _ v: Double?, _ x: Light, _ a: Bool, _ b: Bool, _ c: Bool, isp: String? = nil) -> [MenuBar.Item] { MenuBar.items(status: s, delay: d, mbps: v, v6: x, isp: isp ?? "", showDelay: a, showSpeed: b, showV6: c, showISP: isp != nil) }
             typealias I = MenuBar.Item
             check("状态栏各项", t("ok", 97.6, 21.4, .green, true, true, true) == [I(top: "98", unit: "ms"), I(top: "21", unit: "Mbps"), I(light: .green, unit: "IPv6")]
                 && t("fail", nil, 7.34, .red, true, true, false) == [I(top: "断连", unit: "ms"), I(top: "7.3", unit: "Mbps")]
                 && t(nil, nil, nil, .none, true, false, false) == [I(top: "–", unit: "ms")] && t("ok", 1, 1, .green, false, false, false).isEmpty)
+            check("状态栏运营商", t("ok", 1, 1, .green, false, false, false, isp: "联通") == [I(top: "联通", unit: "运营商")]
+                && t("ok", 1, 1, .green, false, false, false, isp: "") == [I(top: "–", unit: "运营商")] && t("ok", 1, 1, .green, false, false, false, isp: "Long Carrier Inc")[0].top == "Long Ca…")
             func w(_ d: Double) -> CGFloat { MenuBar.image(t("ok", d, 20, .green, true, true, true)).size.width }
             check("数字变化时状态栏宽度不变", w(8) == w(98) && w(98) == w(888), "\(w(98)) pt")
             check("IP 解析", NetInfo.parseIP("fl=1\nip=1.2.3.4\nts=1", v6: false) == "1.2.3.4" && NetInfo.parseIP("240e:1::5\n", v6: true) == "240e:1::5" && NetInfo.parseIP("<html>", v6: false) == nil)
             check("公网 IPv6 判断", NetInfo.isGlobalV6("240e:3b7::1") && !NetInfo.isGlobalV6("fe80::1") && !NetInfo.isGlobalV6("fd00::1") && !NetInfo.isGlobalV6("2::1"))
-            let n = NetInfo.load(), aaaa = Net.resolve("ipv6.ddnspod.com", iface: n.iface, v6: true)
-            check("本机网络信息", !n.v4Local.isEmpty && !n.v4Public.isEmpty && n.mac.count == 17 && n.hardwareMac.count == 17, "\(n.kind) IPv6=\(n.ipv6)")
-            check("AAAA 查询", aaaa.map { NetInfo.parseIP($0, v6: true) != nil } ?? false, aaaa ?? "")
-        case "v2rayn":
             // 检测规则
             func v6(_ has: Bool, _ on: Bool?, _ iface: String = "en0") -> Light {
                 var n = NetInfo(); n.iface = iface; if has { n.v6Local = "240e::1" }
@@ -178,20 +192,22 @@ import Foundation
                                  "TransportExtra": #"{"Path":"/x?y=1&z","Host":"h.com","XhttpMode":"auto","XhttpExtra":"{\"a\": 1}"}"#])!
             let x = try! VlessLink(l)
             check("特殊字符不丢失", x.id == "p+1" && x.host == "2001:db8::1" && x.name == "a#b" && x.q["path"] == "/x?y=1&z" && x.q["alpn"] == "h2,http/1.1" && x.q["extra"] == #"{"a": 1}"#)
-            // 本机真实的 v2rayN 数据
-            let before = try! Data(contentsOf: V2rayN.dir.appendingPathComponent("guiNDB.db")), r = try! V2rayN.lines(), st = V2rayN.settings()
-            check("读到 v2rayN 线路和当前线路", !r.lines.isEmpty && st?.currentKey != nil, "\(r.lines.count) 条 VLESS，TUN=\(st!.tun) IPv6=\(st!.ipv6)")
-            let m = Monitor(), had = m.nodes.count
-            await m.importV2rayN(); print("   ", m.notice)
-            check("只导入没有的，并开始监控", m.nodes.count == r.lines.count && m.active.count == m.nodes.count && had == 2)
-            await m.importV2rayN(); print("   ", m.notice); check("再导入一次不重复", m.nodes.count == r.lines.count)
-            m.setAll(false); while m.busy { await wait(0.05) }
-            check("没有改动 v2rayN 的数据", try! Data(contentsOf: V2rayN.dir.appendingPathComponent("guiNDB.db")) == before)
-            m.shutdown()
+            func car(_ s: String, _ gbk: Bool = false) -> String {
+                NetInfo.parseCarrier(gbk ? (s as NSString).data(using: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))! : Data(s.utf8))
+            }
+            check("运营商：主来源", car(#"{"ret":"ok","data":{"ip":"192.0.2.1","location":["中国","河北","石家庄","","联通"]}}"#) == "联通" && car(#"{"data":{"location":["美国","","","","example.net"]}}"#) == "example.net")
+            check("运营商：备用来源为 GBK 编码", car("\r\n{\"addr\":\"河北省石家庄市 中国电信\",\"err\":\"\"}\r\n", true) == "电信")
+            check("运营商：读不懂时为空", car("<html>").isEmpty && car("{}").isEmpty && car(#"{"data":{"location":["中国"]}}"#).isEmpty && car(#"{"addr":"河北省"}"#).isEmpty)
+            typealias K = NetInfo.Leak
+            func leak(_ exit: String?, _ direct: Bool = true) -> K { NetInfo.judgeLeak(own: ["2001:db8:1:2::a", ""], exit: exit, direct: { direct }) }
+            check("IPv6 泄露：出口与本机同网段才算", leak("2001:db8:1:2:ffff::9") == .leak && leak("2001:db8:1:3::a") == .safe)
+            check("IPv6 泄露：没连通时，直连能通才算被拦下", leak(nil) == .safe && leak(nil, false) == .unknown && leak("oops") == .unknown)
+            func lk(_ l: K, _ on: Bool = true, tun: Bool = true) -> Light { var n = NetInfo(); n.iface = "en0"; n.v6Local = "2001:db8::1"; n.leak = l; return Check.ipv6(n, V2rayN.Settings(tun: tun, ipv6: on)).light }
+            check("设置正确但实测泄露为红，没有结论时不影响", lk(.leak) == .red && lk(.safe) == .green && lk(.unknown) == .green && lk(.safe, false) == .red && lk(.tunOff, tun: false) == .green)
         case "missing":
             XrayCore.binary = URL(fileURLWithPath: "/nonexistent/core")
             let m = Monitor(); await round(m)
-            let r = rows(), d = Stats.lastDays(1), s = try! Stats.load(from: d.0, to: d.1)
+            let r = rows(), d = Stats.lastDays(1), s = try! Stats.load(from: d.0, to: d.1).nodes
             check("程序自身出错不算断连", r.count == 2 && r.allSatisfy { $0[4] == "app_error" } && s.allSatisfy { $0.drops == 0 && $0.tests == 0 })
             m.shutdown()
         case "orphan":
@@ -223,6 +239,7 @@ import Foundation
             for _ in 0..<32 { await round(m) }
             let at = rows().enumerated().filter { !$0.element[9].isEmpty }.map { $0.offset + 1 }
             check("32 轮里只在第 1、31 轮测速", at == [1, 31] && rows().count == 32, "\(at)")
+            check("日志记下运营商和 Xray 版本", rows().allSatisfy { $0.count == 17 && !$0[16].isEmpty } && !rows().last![14].isEmpty, rows().last!.suffix(3).joined(separator: " / "))
             check("延迟都有值", rows().allSatisfy { !$0[8].isEmpty })
             m.shutdown()
         default: bad = true }

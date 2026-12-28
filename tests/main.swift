@@ -1,7 +1,8 @@
-// 用法：./test <core路径> [nodes.json]   带 nodes.json 时会做真实联网测量
+// 用法：./test [core路径 nodes.json]   不带参数只测纯逻辑，不联网、不需要 Xray；带参数时还会做真实联网测量
 import Foundation
 signal(SIGPIPE, SIG_IGN)
-XrayCore.binary = URL(fileURLWithPath: CommandLine.arguments[1])
+let online = CommandLine.arguments.count > 2
+if online { XrayCore.binary = URL(fileURLWithPath: CommandLine.arguments[1]) }
 var bad = 0
 func check(_ n: String, _ ok: Bool, _ x: String = "") { print(ok ? "PASS" : "FAIL", n, x); if !ok { bad += 1 } }
 func err(_ l: String) -> String? { do { try XrayCore.validate(l); return nil } catch { return error.localizedDescription } }
@@ -9,6 +10,7 @@ let u = "11111111-2222-3333-4444-555555555555"
 let v = try VlessLink("vless://\(u)@a.example.com:443?security=tls&sni=b.example.com&alpn=h2%2Chttp%2F1.1#%E4%B8%9C%E4%BA%AC")
 check("解析", v.name == "东京" && v.port == 443 && v.q["alpn"] == "h2,http/1.1" && v.id == u)
 check("未转义备注", (try? VlessLink("vless://\(u)@a.com:1?type=tcp#我的 节点").name) == "我的 节点")
+if online {
 for (n, l) in [("raw+tls+vision", "?type=tcp&security=tls&flow=xtls-rprx-vision&fp=chrome&alpn=http%2F1.1"),
                ("ws", "?type=ws&security=tls&path=%2Fa&host=x.com"), ("grpc", "?type=grpc&security=tls&serviceName=s"),
                ("xhttp", "?type=xhttp&security=tls&path=%2Fa"),
@@ -18,8 +20,16 @@ for (n, l) in [("raw+tls+vision", "?type=tcp&security=tls&flow=xtls-rprx-vision&
 for l in ["vmess://abc", "vless://@a.com:443", "vless://\(u)@a.com", "vless://\(u)@a.com:443?type=kcpx", "vless://\(u)@a.com:443?security=reality&pbk=bad"] {
     let e = err(l); check("拒绝坏链接", e != nil, e ?? "")
 }
+}
+func config(_ l: String) -> [String: Any]? {
+    guard let d = try? VlessLink("vless://\(u)@a.com:443\(l)").xrayConfig(socksPort: 1, interface: "en9"), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+    return (o["outbounds"] as? [[String: Any]])?.first?["streamSettings"] as? [String: Any]
+}
+check("生成配置：绑定网卡", (config("?type=ws&security=tls&path=%2Fa&host=x.com")?["sockopt"] as? [String: Any])?["interface"] as? String == "en9")
+check("生成配置：拒绝不支持的传输和加密", config("?type=kcpx") == nil && config("?security=what") == nil && (try? VlessLink("vmess://abc")) == nil && (try? VlessLink("vless://\(u)@a.com")) == nil)
 var q = Sample(); q.node = "a,\"b"; check("CSV 转义", q.csv.contains("\"a,\"\"b\""))
-check("CSV 列数", Sample.header.split(separator: ",").count == 14)
+check("CSV 列数", Sample.header.split(separator: ",").count == 17 && Stats.fields(Substring(q.csv)).count == 17)
+check("Xray 版本解析", XrayCore.parseVersion("Xray 26.11.9 (Xray, Penetrates Everything.) 676eaf6\nA unified") == "26.11.9" && XrayCore.parseVersion("oops").isEmpty)
 
 check("测速时机", Probe.needsSpeed(since: 30, tested: true) && !Probe.needsSpeed(since: 29, tested: true) && Probe.needsSpeed(since: 3, tested: false))
 let d1 = Probe.parseDelay([["0", "204", "0.4", "1"], ["0", "204", "0.09", "0"]]), d2 = Probe.parseDelay([["28", "000", "6.0", "1"], ["0", "204", "0.38", "1"]])
@@ -50,21 +60,62 @@ do {
                   (603, "app_error", nil, nil), (604, "old_error", nil, nil)])                                       // 没轮到测速；备用目标正常，不算断连
     try file(0, [(0, "ok", 200, 40)])
     let p = Stats.lastDays(7, now: day)
-    let r = try Stats.load(from: p.0, to: p.1, dir: d)
+    let r = try Stats.load(from: p.0, to: p.1, dir: d).nodes
     let s = r.first
     check("统计：节点名和 7 天边界", r.count == 1 && s?.node == "a,\"b" && s?.tests == 11, "\(s?.tests ?? -1)")
     check("统计：平均值", s?.avgDelay == 200 && s?.avgSpeed == 40)
     check("统计：测速次数不含未测速的轮次", s?.speedTests == 4, "\(s?.speedTests ?? -1)")
     check("统计：断连", s?.drops == 3 && s?.downTests == 4 && s?.localDown == 3, "\(s?.drops ?? -1)")
-    check("统计：单日与空区间", try Stats.load(from: day, to: day, dir: d).first?.tests == 1
-        && Stats.load(from: day.addingTimeInterval(864000), to: day.addingTimeInterval(964000), dir: d).isEmpty)
+    check("统计：单日与空区间", try Stats.load(from: day, to: day, dir: d).nodes.first?.tests == 1
+        && Stats.load(from: day.addingTimeInterval(864000), to: day.addingTimeInterval(964000), dir: d).nodes.isEmpty)
     // 30 天 × 每分钟的耗时
     try file(1, (0..<43200).map { _ in (1, "ok", 100, 50) })
-    let t0 = Date(), n = try Stats.load(from: day.addingTimeInterval(86400), to: day.addingTimeInterval(86400), dir: d).first?.tests
+    let t0 = Date(), n = try Stats.load(from: day.addingTimeInterval(86400), to: day.addingTimeInterval(86400), dir: d).nodes.first?.tests
     check("统计：4.3 万行", n == 43200, String(format: "%.2f 秒（未优化编译）", Date().timeIntervalSince(t0)))
 }
 
-if CommandLine.arguments.count > 2 {
+// 统计：分时段、同时断连、分位数、覆盖率、新旧日志混合
+do {
+    let d = FileManager.default.temporaryDirectory.appendingPathComponent("pm-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: d) }
+    let day = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 10))!
+    func at(_ min: Int) -> Date { day.addingTimeInterval(Double(min) * 60) }
+    func row(_ min: Int, _ n: String, _ st: String, _ ms: Double? = nil) -> Sample {
+        var s = Sample(); s.time = at(min); s.node = n; s.server = "h:1"; s.status = st; s.delayMs = ms; if st == "fail" { s.error = "延迟：超时" }; return s
+    }
+    // 22 点起 10 轮：甲断第 0–3 轮，乙断第 2–4 轮（第 5 轮乙本机断网）；丙只在第 0 轮有结果
+    var rows: [Sample] = [], b = 22 * 60
+    for i in 0..<10 {
+        rows.append(row(b + i, "甲", i < 4 ? "fail" : "ok", i < 4 ? nil : Double(i) * 100))
+        rows.append(row(b + i, "乙", (2...4).contains(i) ? "fail" : i == 5 ? "local_down" : "ok", (2...5).contains(i) ? nil : 50))
+    }
+    rows.append(row(b, "丙", "ok", 10)); rows.sort { $0.time < $1.time }
+    b += 19   // 甲在 22:19 又有一条，中间空了 9 分钟
+    rows.append(row(b, "甲", "ok", 1000))
+    let u = d.appendingPathComponent("proxy-2026-03-10.csv")
+    // 前一半按旧版 14 列写，再升级表头，后一半按新版写
+    let old = rows.prefix(10).map { $0.csv.components(separatedBy: ",").dropLast(3).joined(separator: ",") + "\n" }.joined()
+    try ("\u{FEFF}" + Sample.oldHeader + "\n" + old).write(to: u, atomically: true, encoding: .utf8)
+    try Files.upgradeHeader(u); try Files.upgradeHeader(u)
+    let up = try String(contentsOf: u, encoding: .utf8)
+    check("升级表头：只换第一行，重复执行无影响", up == "\u{FEFF}" + Sample.header + "\n" + old)
+    try (up + rows.dropFirst(10).map { $0.csv + "\n" }.joined()).write(to: u, atomically: true, encoding: .utf8)
+    let ns = [Node(name: "甲", link: "vless://\(UUID())@h:1"), Node(name: "乙", link: "vless://\(UUID())@h:1")]
+    let r = try Stats.load(from: day, to: day, dir: d, nodes: ns, now: at(b + 1)), a = r.nodes[0], y = r.nodes[1]
+    check("新旧两种行都读到", r.nodes.map(\.node) == ["甲", "乙", "丙"] && r.nodes.map(\.tests) == [11, 9, 1], "\(r.nodes.map(\.tests))")
+    check("分时段断连", a.hours[22] == .init(tests: 11, down: 4) && y.hours[22] == .init(tests: 9, down: 3) && a.hours[21].rate == nil && a.hours.map(\.tests).reduce(0, +) == 11)
+    let p = r.pairs.first { Set([$0.a, $0.b]) == ["甲|h:1", "乙|h:1"] }
+    check("同时断连：任一 5 轮，同时 2 轮", p?.either == 5 && p?.both == 2 && r.pairs.first?.id == p?.id, "\(String(describing: p))")
+    check("同时断连：只有一轮共同结果", r.pairs.first { $0.id != p?.id }?.either == 1 && r.pairs.count == 2)
+    check("中位数和 P95", a.medianDelay == 700 && a.p95Delay == 1000 && Stats.percentile([], 0.5) == nil && Stats.percentile((1...100).map(Double.init), 0.95) == 95 && Stats.percentile([7], 0.95) == 7)
+    check("覆盖率：中间空 9 分钟", a.minutes == 11 && a.spanMinutes == 20, "\(a.minutes)/\(a.spanMinutes)")
+    check("覆盖率：停测后继续算到现在，已删除的线路不算", y.minutes == 10 && y.spanMinutes == 21 && r.nodes[2].coverage == 1, "\(y.minutes)/\(y.spanMinutes)")
+    let past = try Stats.load(from: day, to: day, dir: d, nodes: ns, now: at(5 * 1440)).nodes[0]
+    check("覆盖率：选过去的日期，算到那天结束", (120...121).contains(past.spanMinutes), "\(past.spanMinutes)")
+}
+
+if online {
     let ns = try JSONDecoder().decode([Node].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
     let iface = Net.primaryInterface()!
     print("网卡", iface, "本地对照ms", Net.tcpPing("223.5.5.5", 443, iface: iface) ?? -1)

@@ -105,6 +105,8 @@ struct FloatingView: View {
                     }.help(c.check.detail).accessibilityElement(children: .ignore).accessibilityLabel("\(c.title)：\(c.check.detail)")
                 }
                 Spacer(minLength: 0)
+                Text(net.info.isp.isEmpty ? "–" : net.info.isp).foregroundStyle(.secondary).lineLimit(1)
+                    .help("当前网络的运营商").accessibilityLabel("运营商：" + (net.info.isp.isEmpty ? "未知" : net.info.isp))
                 button("macwindow", "返回主窗口") { Windows.shared.show(.main) }
                 button("xmark", "关闭悬浮窗") { Windows.shared.closePanel() }
             }.font(.system(size: 11, weight: .medium))

@@ -257,8 +257,12 @@ final class Monitor: ObservableObject {
         }
         // 本机断网的轮次不计数，轮到测速却没测成时下一轮补上
         if out.values.contains(where: { $0.status != "local_down" }) { sinceSpeed = due ? 1 : sinceSpeed + 1 }
+        // 写入时才取运营商：刚启动时首轮测量期间它才查到。网卡变了就不记
+        let net = NetStatus.shared.info, isp = net.iface == iface ? net.isp : ""
+        let app = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "", xray = await bg { XrayCore.version }
         for n in list {
             guard var s = out[n.id], unchanged(n.id) else { continue }
+            s.isp = isp; s.app = app; s.xray = xray
             if s.status == "fail", s.localMs == nil, s.tcpMs == nil { s.status = "local_down" }
             do { try Files.append(s) } catch { notice = "写日志失败：\(error.localizedDescription)" }
             history[n.id, default: []].append(s)

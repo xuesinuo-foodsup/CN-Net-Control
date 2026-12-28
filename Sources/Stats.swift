@@ -13,11 +13,36 @@ struct NodeStats: Identifiable, Equatable, Sendable {
     var speedSum = 0.0, speedCount = 0
     var avgDelay: Double? { delayCount > 0 ? delaySum / Double(delayCount) : nil }
     var avgSpeed: Double? { speedCount > 0 ? speedSum / Double(speedCount) : nil }
+    fileprivate(set) var delays: [Double] = []
+    var medianDelay: Double? { Stats.percentile(delays, 0.5) }
+    var p95Delay: Double? { Stats.percentile(delays, 0.95) }
+    /// 0–23 点各测了几次、其中断连几次
+    struct Hour: Equatable, Sendable { var tests = 0, down = 0; var rate: Double? { tests > 0 ? Double(down) / Double(tests) : nil } }
+    var hours = [Hour](repeating: Hour(), count: 24)
+    /// 有记录的分钟数，以及从第一条记录到统计终点的总分钟数
+    var minutes = 0, spanMinutes = 0
+    var coverage: Double? { spanMinutes > 0 ? min(Double(minutes) / Double(spanMinutes), 1) : nil }
+    fileprivate var first = "", last = ""     // 首末记录的时间
     fileprivate var lastDown: Date?
     init(node: String, server: String) { self.node = node; self.server = server }
 }
 
+/// 两条线路在同一轮里都有结果时的断连情况
+struct PairStats: Identifiable, Equatable, Sendable {
+    let a: String, b: String      // NodeStats.id
+    var either = 0, both = 0
+    var id: String { a + "\n" + b }
+    var rate: Double { either > 0 ? Double(both) / Double(either) : 0 }
+}
+
+struct Report: Equatable, Sendable { var nodes: [NodeStats] = [], pairs: [PairStats] = [] }
+
 enum Stats {
+    /// 最近秩法：至少有 p 这么多的结果不超过它
+    static func percentile(_ v: [Double], _ p: Double) -> Double? {
+        v.isEmpty ? nil : v.sorted()[max(Int((Double(v.count) * p).rounded(.up)) - 1, 0)]
+    }
+
     /// 两次失败相隔超过这个时间（中间没有记录，如电脑睡眠），算作两次断连
     static let gap: TimeInterval = 300
 
@@ -31,32 +56,54 @@ enum Stats {
         (Calendar.current.date(byAdding: .day, value: 1 - n, to: now)!, now)
     }
 
-    static func load(from: Date, to: Date, dir: URL = Files.logs, nodes: [Node] = []) throws -> [NodeStats] {
+    static func load(from: Date, to: Date, dir: URL = Files.logs, nodes: [Node] = [], now: Date = Date()) throws -> Report {
         // 改过名的线路，旧名字下的记录并入现在的名字
         var renamed: [String: String] = [:]
         for n in nodes { for o in n.oldNames ?? [] { renamed[o + "|" + n.server] = n.name } }
         let lo = "proxy-\(dayString(from)).csv", hi = "proxy-\(dayString(to)).csv"
-        guard FileManager.default.fileExists(atPath: dir.path) else { return [] }
+        guard FileManager.default.fileExists(atPath: dir.path) else { return Report() }
         let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
             .filter { $0.hasPrefix("proxy-") && $0.hasSuffix(".csv") && $0.count == lo.count && $0 >= lo && $0 <= hi }.sorted()
         var all: [String: NodeStats] = [:]
         let iso = ISO8601DateFormatter()
+        // 同一轮各线路的记录时间相同且相邻，凑齐一轮再比较谁一起断
+        var pairs: [String: PairStats] = [:], roundTime = "", round: [String: Bool] = [:]
+        func flush() {
+            defer { round = [:] }
+            guard round.count > 1 else { return }
+            let ids = round.keys.sorted()
+            for i in ids.indices { for j in ids[(i + 1)...] {
+                var p = pairs[ids[i] + "\n" + j] ?? PairStats(a: ids[i], b: j)
+                if round[ids[i]]! || round[j]! { p.either += 1 }
+                if round[ids[i]]!, round[j]! { p.both += 1 }
+                pairs[p.id] = p
+            } }
+        }
         for f in files {
             let text = String(decoding: try Data(contentsOf: dir.appendingPathComponent(f)), as: UTF8.self)
             for line in text.split(whereSeparator: \.isNewline) {
                 let c = fields(line)
-                guard c.count == 14, let t = c[0].first, t.isNumber else { continue }   // 跳过表头和写了一半的行
+                guard Sample.complete(c), let t = c[0].first, t.isNumber else { continue }   // 跳过表头和写了一半的行
                 let name = renamed[c[1] + "|" + c[2]] ?? c[1], key = name + "|" + c[2]
                 var s = all[key] ?? NodeStats(node: name, server: c[2])
+                if c[0] != roundTime { flush(); roundTime = c[0] }
+                if s.first.isEmpty { s.first = c[0] }
+                if s.last.prefix(16) != c[0].prefix(16) { s.minutes += 1 }   // 精确到分钟
+                s.last = c[0]
                 // 本机断网、监控程序出错都不是节点的问题；也不打断或增加断连。
                 // 1.2 及以前把程序出错也记成 fail，特征是 error 里没有“延迟：”
                 if c[4] == "local_down" || c[4] == "app_error" || (c[4] == "fail" && !c[13].contains("延迟：")) { s.localDown += 1; all[key] = s; continue }
                 s.tests += 1
+                let hour = Int(c[0].dropFirst(11).prefix(2)).flatMap { (0..<24).contains($0) ? $0 : nil }
+                if let hour { s.hours[hour].tests += 1 }
                 let delay = Double(c[8]), speed = Double(c[9])
-                if let delay { s.delaySum += delay; s.delayCount += 1 }
+                if let delay { s.delaySum += delay; s.delayCount += 1; s.delays.append(delay) }
                 if let speed { s.speedSum += speed; s.speedCount += 1 }
                 if speed != nil || c[13].contains("测速：") { s.speedTests += 1 }   // 没轮到测速时两者都没有
-                if c[4] == "fail", delay == nil, speed == nil {
+                let down = c[4] == "fail" && delay == nil && speed == nil
+                round[key] = down
+                if down {
+                    if let hour { s.hours[hour].down += 1 }
                     let now = iso.date(from: c[0])
                     if let a = s.lastDown, let b = now, b.timeIntervalSince(a) <= gap {} else { s.drops += 1 }
                     s.lastDown = now; s.downTests += 1
@@ -64,9 +111,20 @@ enum Stats {
                 all[key] = s
             }
         }
+        flush()
+        // 覆盖率的终点：还在列表里的线路算到现在（或所选末日结束），已删除的算到最后一条记录
+        let kept = Set(nodes.map { $0.name + "|" + $0.server })
+        let end = min(now, Calendar.current.startOfDay(for: Calendar.current.date(byAdding: .day, value: 1, to: to)!))
+        for (k, s) in all {
+            guard let a = iso.date(from: s.first), let b = iso.date(from: s.last) else { continue }
+            // 最后一条就在几分钟内，说明正在监控，不把还没到的下一轮算成缺失
+            let stop = kept.contains(k) && end.timeIntervalSince(b) > 180 ? end : b
+            all[k]!.spanMinutes = Int(stop.timeIntervalSince1970 / 60) - Int(a.timeIntervalSince1970 / 60) + 1
+        }
         // 与监控页顺序一致，已删除的线路排在后面
         let order = Dictionary(nodes.enumerated().map { ($1.name + "|" + $1.server, $0) }, uniquingKeysWith: { a, _ in a })
-        return all.values.sorted { (order[$0.id] ?? .max, $0.id) < (order[$1.id] ?? .max, $1.id) }
+        return Report(nodes: all.values.sorted { (order[$0.id] ?? .max, $0.id) < (order[$1.id] ?? .max, $1.id) },
+                      pairs: pairs.values.filter { $0.either > 0 }.sorted { ($1.both, $1.rate, $0.id) < ($0.both, $0.rate, $1.id) })
     }
 
     static func fields(_ line: Substring) -> [String] {

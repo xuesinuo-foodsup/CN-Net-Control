@@ -43,7 +43,10 @@ import UserNotifications
     func start() {
         let c = UNUserNotificationCenter.current(); c.delegate = self
         alert = IPv6Alert(delay: 10, store: Files.store,
-                          recheck: { .ipv6(NetInfo.local(), V2rayN.settings()) },
+                          recheck: {
+                              var n = NetInfo.local(); n.leak = NetStatus.shared.info.leak
+                              return .ipv6(n, V2rayN.settings())
+                          },
                           post: { await Self.post($0) },
                           clear: { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.id]) })
         let net = NetStatus.shared
@@ -61,7 +64,7 @@ import UserNotifications
     private static func post(_ detail: String) async -> Bool {
         let c = UNUserNotificationCenter.current()
         guard await c.notificationSettings().authorizationStatus == .authorized else { return false }
-        let n = UNMutableNotificationContent(); n.title = "IPv6 设置有误"; n.body = detail; n.sound = .default
+        let n = UNMutableNotificationContent(); n.title = "IPv6 检测不通过"; n.body = detail; n.sound = .default
         do { try await c.add(UNNotificationRequest(identifier: id, content: n, trigger: nil)); return true } catch { return false }
     }
 
