@@ -183,7 +183,7 @@ extension Check {
     /// 首页和悬浮窗展示的五项检测，short 是悬浮窗用的短名
     @MainActor static func all(_ m: Monitor, _ net: NetStatus, _ node: Node?) -> [(title: String, short: String, check: Check)] {
         [("Tun模式", "Tun", net.tunCheck), ("IPv6设置", "IPv6", net.ipv6Check), ("网络连接", "网络", net.networkCheck),
-         ("代理延迟", "延迟", .delay(node.flatMap { m.latest($0.id) })), ("线路良率", "良率", m.linesCheck)]
+         ("代理延迟", "延迟", .delay(recent: node.map { m.recent($0.id) } ?? [])), ("线路良率", "良率", m.linesCheck)]
     }
 }
 

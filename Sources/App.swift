@@ -27,6 +27,11 @@ final class Monitor: ObservableObject {
     func shownNode(_ current: String?) -> Node? { active.first { current != nil && (try? VlessLink($0.link).key) == current } ?? active.first }
     /// 当前结果。太旧的不算，避免把上次运行留下的数据当成现状
     func latest(_ id: UUID) -> Sample? { history[id]?.last.flatMap { Date().timeIntervalSince($0.time) < 180 ? $0 : nil } }
+    /// 延迟灯用的近 5 分钟结果，最后一条是当前结果；当前结果太旧时为空
+    func recent(_ id: UUID) -> [Sample] {
+        guard latest(id) != nil else { return [] }
+        return (history[id] ?? []).suffix(20).filter { Date().timeIntervalSince($0.time) <= Check.delayWindow }
+    }
     private func lastStatus(_ n: Node) -> String? { latest(n.id)?.status }
     var linesCheck: Check { .lines(active.map(lastStatus)) }
     private var cores: [UUID: XrayCore] = [:]

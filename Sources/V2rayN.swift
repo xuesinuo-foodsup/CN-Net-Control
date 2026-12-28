@@ -109,7 +109,9 @@ enum V2rayN {
 
 // MARK: - 检测
 
-enum Light: String, Sendable { case green = "🟢", yellow = "🟡", red = "🔴", none = "⚪️" }
+enum Light: String, Sendable { case green = "🟢", yellow = "🟡", red = "🔴", none = "⚪️"
+    var severity: Int { switch self { case .none: 0; case .green: 1; case .yellow: 2; case .red: 3 } }
+}
 
 struct Check: Equatable, Sendable {
     var light = Light.none, detail = ""
@@ -144,6 +146,20 @@ struct Check: Equatable, Sendable {
         return Check(light: .red, detail: (has ? "本机有 IPv6，请在 v2rayN 的 Tun 模式设置中开启「启用 IPv6」"
                                                : "本机没有 IPv6，请在 v2rayN 的 Tun 模式设置中关闭「启用 IPv6」") + off)
     }
+    /// 延迟灯看近几分钟里最糟的一次：延迟忽高忽低时线路其实不能用，只看最近一次会在红黄绿之间跳
+    static let delayWindow: TimeInterval = 300
+    /// recent 按时间从旧到新，最后一条是当前结果
+    static func delay(recent: [Sample]) -> Check {
+        let now = delay(recent.last)
+        // 以前的本机断网、监控程序出错不是线路的问题，已经恢复就不再计入
+        let past = recent.dropLast().filter { !["local_down", "app_error"].contains($0.status) }.map { ($0, delay($0)) }
+        guard now.light != .none, now.light != .red else { return now }
+        let cur = recent.last?.delayMs == nil ? "当前没测到延迟" : "当前 \(now.detail)"
+        if past.contains(where: { $0.0.status == "fail" }) { return Check(light: .red, detail: "\(cur)，5 分钟内有断连") }
+        guard let worst = past.filter({ $0.1.light.severity > now.light.severity }).max(by: { ($0.1.light.severity, $0.0.delayMs ?? 0) < ($1.1.light.severity, $1.0.delayMs ?? 0) }) else { return now }
+        return Check(light: worst.1.light, detail: "\(cur)，5 分钟内" + (worst.0.delayMs == nil ? "有一次没测到延迟" : "最差 \(worst.1.detail)"))
+    }
+    /// 单次结果
     static func delay(_ s: Sample?) -> Check {
         guard let s else { return Check(detail: "还没有结果") }
         switch s.status {

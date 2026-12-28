@@ -142,6 +142,11 @@ import Foundation
             check("恢复测速记录", sp.map(\.mbps) == stride(from: 60.0, to: 300, by: 30).map { $0 })
             let sl = Spark.points(h, \.mbps, where: \.tested), dl = Spark.points(h, \.delayMs)
             check("两张图时间对齐，测速点数为 1/30", sl.map(\.slot) == Array(stride(from: 0, to: 240, by: 30)) && dl.count == 240 && sl.allSatisfy { q in h[q.slot].mbps == q.value })
+            func at(_ ago: Double, _ ms: Double) -> Sample { var s = Sample(); s.time = Date().addingTimeInterval(-ago); s.delayMs = ms; return s }
+            let keepH = m.history[id]
+            m.history[id] = [at(310, 900), at(290, 300), at(10, 90)]; check("延迟灯只看 5 分钟内", m.recent(id).map(\.delayMs) == [300, 90] && Check.delay(recent: m.recent(id)).light == .yellow)
+            m.history[id] = [at(290, 300), at(200, 90)]; check("当前结果太旧时没有结论", m.recent(id).isEmpty)
+            m.history[id] = keepH
             check("1 小时前的结果不当成现状", m.latest(id) == nil && m.linesCheck.light == .none)
             await round(m); let h2 = m.history[id] ?? []
             check("新结果接在旧数据后面", h2.count == 240 && h2[238].delayMs == 299 && m.latest(id) != nil)
@@ -198,6 +203,13 @@ import Foundation
             check("读不到设置或未联网时不下结论", v6(true, nil) == .none && v6(false, true, "") == .none)
             func d(_ ms: Double?, _ st: String = "ok") -> Light { var s = Sample(); s.delayMs = ms; s.status = st; return Check.delay(s).light }
             check("延迟分档", d(199.9) == .green && d(200) == .yellow && d(799.9) == .yellow && d(800) == .red && d(nil, "fail") == .red && d(nil, "local_down") == .red)
+            func worst(_ v: [(Double?, String)]) -> Check { Check.delay(recent: v.map { var s = Sample(); s.delayMs = $0.0; s.status = $0.1; return s }) }
+            check("延迟灯取近 5 分钟最糟", worst([(90, "ok"), (917, "ok"), (300, "ok"), (92, "ok")]) == Check(light: .red, detail: "当前 92 ms，5 分钟内最差 917 ms")
+                && worst([(300, "ok"), (250, "ok"), (92, "ok")]) == Check(light: .yellow, detail: "当前 92 ms，5 分钟内最差 300 ms") && worst([(90, "ok"), (92, "ok")]) == Check(light: .green, detail: "92 ms"))
+            check("延迟灯：断连过为红，没测到为黄，当前最糟时照旧", worst([(nil, "fail"), (92, "ok")]) == Check(light: .red, detail: "当前 92 ms，5 分钟内有断连") && worst([(nil, "partial"), (92, "ok")]).light == .yellow
+                && worst([(92, "ok"), (nil, "fail")]).detail == "断连" && worst([(300, "ok"), (250, "ok")]) == Check(light: .yellow, detail: "250 ms") && worst([]).light == .none
+                && worst([(900, "ok"), (nil, "partial")]).detail == "当前没测到延迟，5 分钟内最差 900 ms")
+            check("延迟灯：恢复后不计以前的本机断网", worst([(nil, "local_down"), (nil, "app_error"), (92, "ok")]).light == .green && worst([(92, "ok"), (nil, "local_down")]).light == .red)
             check("线路良率", Check.lines(["ok", "partial"]).light == .green && Check.lines(["fail", "fail"]).light == .red && Check.lines(["ok", "fail"]).light == .yellow)
             // 链接转换与去重
             func same(_ a: String, _ b: String) -> Bool { (try? VlessLink(a).key) == (try? VlessLink(b).key) }
