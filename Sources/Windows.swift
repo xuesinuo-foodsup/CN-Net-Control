@@ -101,7 +101,7 @@ struct FloatingView: View {
                 ForEach(checks, id: \.title) { c in
                     HStack(spacing: 4) {
                         Circle().fill(Color(nsColor: c.check.light.color)).frame(width: 7, height: 7)
-                        Text(c.title)
+                        Text(c.short).lineLimit(1).fixedSize()
                     }.help(c.check.detail).accessibilityElement(children: .ignore).accessibilityLabel("\(c.title)：\(c.check.detail)")
                 }
                 Spacer(minLength: 0)

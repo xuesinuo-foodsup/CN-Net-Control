@@ -22,7 +22,7 @@ struct HomeView: View {
                         if let t = net.updated { Text("IPv6 检查于 " + t.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary) }
                         Button { Windows.shared.show(.float) } label: { Label("悬浮窗", systemImage: "pip.enter") }.help("收起主窗口，用半透明小窗浮在所有 App 上方")
                     }
-                    HStack(alignment: .top, spacing: 24) {
+                    HStack(alignment: .top, spacing: 12) {
                         ForEach(Check.all(m, net, node), id: \.title) { check($0.title, $0.check) }
                     }
                 }.card()
@@ -125,9 +125,10 @@ extension View {
 }
 
 extension Check {
-    /// 首页和悬浮窗展示的三项检测
-    @MainActor static func all(_ m: Monitor, _ net: NetStatus, _ node: Node?) -> [(title: String, check: Check)] {
-        [("IPv6设置", net.ipv6Check), ("代理延迟", .delay(node.flatMap { m.latest($0.id) })), ("线路良率", m.linesCheck)]
+    /// 首页和悬浮窗展示的五项检测，short 是悬浮窗用的短名
+    @MainActor static func all(_ m: Monitor, _ net: NetStatus, _ node: Node?) -> [(title: String, short: String, check: Check)] {
+        [("Tun模式", "Tun", net.tunCheck), ("IPv6设置", "IPv6", net.ipv6Check), ("网络连接", "网络", net.networkCheck),
+         ("代理延迟", "延迟", .delay(node.flatMap { m.latest($0.id) })), ("线路良率", "良率", m.linesCheck)]
     }
 }
 

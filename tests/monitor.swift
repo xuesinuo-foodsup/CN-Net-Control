@@ -204,6 +204,20 @@ import Foundation
             check("IPv6 泄露：没连通时，直连能通才算被拦下", leak(nil) == .safe && leak(nil, false) == .unknown && leak("oops") == .unknown)
             func lk(_ l: K, _ on: Bool = true, tun: Bool = true) -> Light { var n = NetInfo(); n.iface = "en0"; n.v6Local = "2001:db8::1"; n.leak = l; return Check.ipv6(n, V2rayN.Settings(tun: tun, ipv6: on)).light }
             check("设置正确但实测泄露为红，没有结论时不影响", lk(.leak) == .red && lk(.safe) == .green && lk(.unknown) == .green && lk(.safe, false) == .red && lk(.tunOff, tun: false) == .green)
+            func tn(_ run: Bool, _ on: Bool?) -> Light { Check.tun(running: run, on.map { V2rayN.Settings(tun: $0) }).light }
+            check("Tun 灯：没运行为黄，运行没开为红，开了为绿", tn(false, true) == .yellow && tn(false, nil) == .yellow && tn(true, false) == .red && tn(true, true) == .green && tn(true, nil) == .none)
+            check("网络灯", [NetStatus.Link.unknown, .noInterface, .unreachable, .online].map { Check.network($0).light } == [.none, .red, .red, .green])
+        case "link":
+            nonisolated(unsafe) var calls = 0, answer: @Sendable (Int) -> Double? = { _ in 10 }
+            Net.localCheck = { _ in calls += 1; return answer(calls) }
+            let s = NetStatus.shared
+            func probe(_ f: @escaping @Sendable (Int) -> Double?) async -> NetStatus.Link { await wait(0.1); calls = 0; answer = f; await s.probeLink(); await wait(1.5); return s.link }
+            await wait(1); let up = await probe { _ in 10 }; check("网络正常", up == .online)
+            let once = await probe { $0 == 1 ? nil : 10 }; check("只失败一次不算断网", once == .online && calls >= 2)
+            let down = await probe { _ in nil }; check("连续不通为断网", down == .unreachable && s.networkCheck.light == .red)
+            let back = await probe { _ in 10 }; check("恢复后变绿", back == .online && s.networkCheck.light == .green)
+            let names = Check.all(Monitor.shared, s, nil); check("五个灯的顺序和短名", names.map(\.short) == ["Tun", "IPv6", "网络", "延迟", "良率"])
+            Monitor.shared.shutdown()
         case "missing":
             XrayCore.binary = URL(fileURLWithPath: "/nonexistent/core")
             let m = Monitor(); await round(m)

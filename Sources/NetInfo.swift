@@ -152,6 +152,13 @@ final class NetStatus: ObservableObject {
     @Published var v2rayN = V2rayN.settings()
     func isCurrent(_ n: Node) -> Bool { v2rayN?.currentKey.map { $0 == (try? VlessLink(n.link).key) } ?? false }
     var ipv6Check: Check { .ipv6(info, v2rayN) }
+    /// 本机网络是否可用，不经过代理
+    enum Link: Equatable, Sendable { case unknown, noInterface, unreachable, online }
+    @Published private(set) var link = Link.unknown
+    @Published private(set) var v2rayNRunning = V2rayN.running()
+    var networkCheck: Check { .network(link) }
+    var tunCheck: Check { .tun(running: v2rayNRunning, v2rayN) }
+    private var linkTimer: Timer?, probing = false, probeAgain = false
     @Published var loading = false
     @Published var updated: Date?
     private let path = NWPathMonitor()
@@ -164,7 +171,7 @@ final class NetStatus: ObservableObject {
     /// 重新检查的时机：换网、唤醒、切到前台、每 30 分钟；v2rayN 改了设置或换了线路也会跟上
     init() {
         // 网络切换时会连续触发多次，稍等再查
-        path.pathUpdateHandler = { [weak self] _ in Task { @MainActor in self?.refresh(after: 1.5) } }
+        path.pathUpdateHandler = { [weak self] _ in Task { @MainActor in self?.refresh(after: 1.5); await self?.probeLink() } }
         path.start(queue: .main)
         // 唤醒后网卡需要几秒才能拿到地址
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -175,12 +182,32 @@ final class NetStatus: ObservableObject {
         }
         timer = Self.every(1800) { [weak self] in self?.refresh() }
         fileTimer = Self.every(3) { [weak self] in self?.followV2rayN() }
+        linkTimer = Self.every(10) { [weak self] in Task { await self?.probeLink() } }
+    }
+
+    /// 没有联网的网卡立即算断网；有网卡时直连国内公共 DNS，连续两次不通才算，避免偶尔丢包误报
+    func probeLink() async {
+        if probing { probeAgain = true; return }   // 测量途中又换了网，测完再来一次
+        probing = true; defer { probing = false }
+        repeat {
+            probeAgain = false
+            let l = await withCheckedContinuation { c in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    func once() -> Link { Net.primaryInterface().map { Net.localCheck($0) == nil ? .unreachable : .online } ?? .noInterface }
+                    var r = once()
+                    if r == .unreachable { sleep(1); r = once() }
+                    c.resume(returning: r)
+                }
+            }
+            if !probeAgain, l != link { link = l }
+        } while probeAgain
     }
     private static func every(_ s: Double, _ f: @escaping @MainActor () -> Void) -> Timer {
         let t = Timer(timeInterval: s, repeats: true) { _ in Task { @MainActor in f() } }
         RunLoop.main.add(t, forMode: .common); return t
     }
     private func followV2rayN() {
+        let on = V2rayN.running(); if on != v2rayNRunning { v2rayNRunning = on }
         let d = (try? FileManager.default.attributesOfItem(atPath: V2rayN.configFile.path))?[.modificationDate] as? Date
         guard d != fileDate else { return }
         fileDate = d

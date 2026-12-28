@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SQLite3
 
 /// 只读访问本机 v2rayN 的线路和设置，从不写入
@@ -7,6 +7,11 @@ enum V2rayN {
     static let dir = ProcessInfo.processInfo.environment["PROXYMONITOR_V2RAYN"].map { URL(fileURLWithPath: $0) }
         ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/v2rayN/guiConfigs")
     static var configFile: URL { dir.appendingPathComponent("guiNConfig.json") }
+
+    /// v2rayN 软件是否开着。只看界面程序：它退出后，残留的核心进程不算
+    static func running() -> Bool {
+        NSWorkspace.shared.runningApplications.contains { !$0.isTerminated && ($0.bundleIdentifier == "2dust.v2rayN" || $0.executableURL?.lastPathComponent == "v2rayN") }
+    }
 
     struct Settings: Equatable, Sendable {
         var tun = false           // 是否开启了 TUN
@@ -89,6 +94,21 @@ struct Check: Equatable, Sendable {
     /// 整体状态：有红灯为红，没有红灯且至少两个黄灯为黄，其余视为正常
     static func overall(_ l: [Light]) -> Light {
         l.contains(.red) ? .red : l.filter { $0 == .yellow }.count >= 2 ? .yellow : .green
+    }
+
+    /// 软件没开为黄，开了但没开 TUN 为红
+    static func tun(running: Bool, _ s: V2rayN.Settings?) -> Check {
+        guard running else { return Check(light: .yellow, detail: "v2rayN 没有运行") }
+        guard let s else { return Check(detail: "没有读到 v2rayN 的设置") }
+        return s.tun ? Check(light: .green, detail: "v2rayN 已开启 Tun 模式") : Check(light: .red, detail: "v2rayN 正在运行，但没有开启 Tun 模式")
+    }
+    static func network(_ l: NetStatus.Link) -> Check {
+        switch l {
+        case .unknown: return Check(detail: "正在检测…")
+        case .noInterface: return Check(light: .red, detail: "本机断网：有线和 Wi-Fi 都没有连接")
+        case .unreachable: return Check(light: .red, detail: "本机断网：已连接，但当前网络不可用")
+        case .online: return Check(light: .green, detail: "网络正常")
+        }
     }
 
     /// 本机有公网 IPv6 时 TUN 必须启用 IPv6，否则真实 IPv6 会绕过代理泄露；没有时应关闭
