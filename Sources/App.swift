@@ -487,6 +487,15 @@ struct ContentView: View {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ n: Notification) {
+        // 开机自动启动时只留状态栏，不弹出主窗口
+        let e = NSAppleEventManager.shared().currentAppleEvent
+        if e?.eventID == kAEOpenApplication, e?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem {
+            DispatchQueue.main.async { NSApp.windows.filter { $0.canBecomeMain }.forEach { $0.close() } }
+        }
+        MainActor.assumeIsolated { LoginItem.shared.enableOnce() }
+    }
+    func applicationDidBecomeActive(_ n: Notification) { MainActor.assumeIsolated { LoginItem.shared.refresh() } }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ n: Notification) { MainActor.assumeIsolated { Monitor.shared.shutdown() } }
 }

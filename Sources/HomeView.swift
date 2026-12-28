@@ -32,6 +32,8 @@ struct HomeView: View {
                     Toggle("延迟", isOn: $showDelay)
                     Toggle("下载速度", isOn: $showSpeed)
                     Toggle("IPv6设置", isOn: $showV6)
+                    Spacer()
+                    LoginToggle()
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -115,13 +117,54 @@ extension View {
 enum MenuBar {
     static let delayKey = "menuDelay", speedKey = "menuSpeed", v6Key = "menuIPv6"
 
-    /// 状态栏文字：各项不加前缀，用竖线分隔。status 为 nil 表示没有监控中的线路或还没有结果
-    static func title(status: String?, delay: Double?, mbps: Double?, v6: Light, showDelay: Bool, showSpeed: Bool, showV6: Bool) -> String {
-        var p: [String] = []
-        if showDelay { p.append(status == "fail" ? "断连" : status == "local_down" ? "断网" : delay.map { String(format: "%.0fms", $0) } ?? "–ms") }
-        if showSpeed { p.append((mbps.map { String(format: $0 < 10 ? "%.1f" : "%.0f", $0) } ?? "–") + "Mbps") }
-        if showV6 { p.append(v6.rawValue) }
-        return p.joined(separator: " | ")
+    /// 一项：上面是数值或圆点，下面是单位
+    struct Item: Equatable { var top = ""; var light: Light?; var unit: String }
+
+    /// status 为 nil 表示没有监控中的线路或还没有结果
+    static func items(status: String?, delay: Double?, mbps: Double?, v6: Light, showDelay: Bool, showSpeed: Bool, showV6: Bool) -> [Item] {
+        var p: [Item] = []
+        if showDelay { p.append(Item(top: status == "fail" ? "断连" : status == "local_down" ? "断网" : delay.map { String(format: "%.0f", $0) } ?? "–", unit: "ms")) }
+        if showSpeed { p.append(Item(top: mbps.map { String(format: $0 < 10 ? "%.1f" : "%.0f", $0) } ?? "–", unit: "Mbps")) }
+        if showV6 { p.append(Item(light: v6, unit: "IPv6")) }
+        return p
+    }
+
+    /// 状态栏的文字不能分两行，所以画成图片。颜色在绘制时才取，会跟随状态栏深浅
+    static func image(_ items: [Item]) -> NSImage {
+        func text(_ s: String, _ size: CGFloat, _ w: NSFont.Weight) -> NSAttributedString {
+            NSAttributedString(string: s, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: w), .foregroundColor: NSColor.labelColor])
+        }
+        let cells = items.map { i in
+            let t = text(i.top, 11, .medium), u = text(i.unit, 8, .medium)
+            // 至少留三位数的宽度，数字变化时状态栏不会左右抖动
+            return (i, t, u, ceil(max(t.size().width, u.size().width, i.light == nil ? text("000", 11, .medium).size().width : 0)))
+        }
+        let gap: CGFloat = 6, h: CGFloat = 22
+        let width = cells.map(\.3).reduce(0, +) + gap * 2 * CGFloat(max(cells.count - 1, 0))
+        let img = NSImage(size: NSSize(width: width, height: h), flipped: false) { _ in
+            var x: CGFloat = 0
+            for (n, (i, t, u, w)) in cells.enumerated() {
+                if n > 0 {
+                    NSColor.labelColor.withAlphaComponent(0.35).setFill()
+                    NSRect(x: x - gap - 0.5, y: 4, width: 1, height: 14).fill()
+                }
+                if let l = i.light {
+                    l.color.setFill()
+                    NSBezierPath(ovalIn: NSRect(x: x + w / 2 - 3.5, y: 11.5, width: 7, height: 7)).fill()
+                } else { t.draw(at: NSPoint(x: x + (w - t.size().width) / 2, y: 9)) }
+                u.draw(at: NSPoint(x: x + (w - u.size().width) / 2, y: 0.5))
+                x += w + gap * 2
+            }
+            return true
+        }
+        img.accessibilityDescription = items.map { ($0.light?.rawValue ?? $0.top) + " " + $0.unit }.joined(separator: "，")
+        return img
+    }
+}
+
+extension Light {
+    var color: NSColor {
+        switch self { case .green: .systemGreen; case .yellow: .systemYellow; case .red: .systemRed; case .none: .systemGray }
     }
 }
 
@@ -133,10 +176,10 @@ struct MenuBarLabel: View {
     @AppStorage(MenuBar.v6Key) private var showV6 = true
     var body: some View {
         let n = m.shownNode(net.v2rayN?.currentKey), last = n.flatMap { m.latest($0.id) }
-        let t = MenuBar.title(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps },
+        let t = MenuBar.items(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps },
                               v6: net.ipv6Check.light, showDelay: showDelay, showSpeed: showSpeed, showV6: showV6)
         // 三项都不显示时留一个图标，否则状态栏里就找不到它了
-        if t.isEmpty { Image(systemName: "network") } else { Text(t).monospacedDigit() }
+        if t.isEmpty { Image(systemName: "network") } else { Image(nsImage: MenuBar.image(t)) }
     }
 }
 
@@ -157,6 +200,7 @@ struct MenuBarMenu: View {
             Toggle("下载速度", isOn: $showSpeed)
             Toggle("IPv6设置", isOn: $showV6)
         }
+        LoginToggle()
         Divider()
         Button("打开主窗口") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
         Button("退出 CN Net Control") { NSApp.terminate(nil) }

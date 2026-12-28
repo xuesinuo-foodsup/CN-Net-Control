@@ -86,9 +86,13 @@ import Foundation
             check("当前线路不在列表时展示第一条", m.shownNode("x")?.id == m.nodes[0].id && m.shownNode(nil)?.id == m.nodes[0].id)
             m.set(m.nodes[1].id, false); check("当前线路没在监控时展示第一条", m.shownNode(k(1))?.id == m.nodes[0].id)
             m.shutdown()
-            func t(_ s: String?, _ d: Double?, _ v: Double?, _ x: Light, _ a: Bool, _ b: Bool, _ c: Bool) -> String { MenuBar.title(status: s, delay: d, mbps: v, v6: x, showDelay: a, showSpeed: b, showV6: c) }
-            check("状态栏文字", t("ok", 97.6, 21.4, .green, true, true, true) == "98ms | 21Mbps | 🟢" && t("fail", nil, 7.34, .red, true, true, true) == "断连 | 7.3Mbps | 🔴"
-                && t(nil, nil, nil, .none, true, false, false) == "–ms" && t("ok", 1, 1, .green, false, false, true) == "🟢" && t("ok", 1, 1, .green, false, false, false) == "")
+            func t(_ s: String?, _ d: Double?, _ v: Double?, _ x: Light, _ a: Bool, _ b: Bool, _ c: Bool) -> [MenuBar.Item] { MenuBar.items(status: s, delay: d, mbps: v, v6: x, showDelay: a, showSpeed: b, showV6: c) }
+            typealias I = MenuBar.Item
+            check("状态栏各项", t("ok", 97.6, 21.4, .green, true, true, true) == [I(top: "98", unit: "ms"), I(top: "21", unit: "Mbps"), I(light: .green, unit: "IPv6")]
+                && t("fail", nil, 7.34, .red, true, true, false) == [I(top: "断连", unit: "ms"), I(top: "7.3", unit: "Mbps")]
+                && t(nil, nil, nil, .none, true, false, false) == [I(top: "–", unit: "ms")] && t("ok", 1, 1, .green, false, false, false).isEmpty)
+            func w(_ d: Double) -> CGFloat { MenuBar.image(t("ok", d, 20, .green, true, true, true)).size.width }
+            check("数字变化时状态栏宽度不变", w(8) == w(98) && w(98) == w(888), "\(w(98)) pt")
             check("IP 解析", NetInfo.parseIP("fl=1\nip=1.2.3.4\nts=1", v6: false) == "1.2.3.4" && NetInfo.parseIP("240e:1::5\n", v6: true) == "240e:1::5" && NetInfo.parseIP("<html>", v6: false) == nil)
             check("公网 IPv6 判断", NetInfo.isGlobalV6("240e:3b7::1") && !NetInfo.isGlobalV6("fe80::1") && !NetInfo.isGlobalV6("fd00::1") && !NetInfo.isGlobalV6("2::1"))
             let n = NetInfo.load(), aaaa = Net.resolve("ipv6.ddnspod.com", iface: n.iface, v6: true)

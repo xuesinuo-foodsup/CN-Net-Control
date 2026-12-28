@@ -45,3 +45,7 @@ macOS 桌面客户端：每分钟测一次各 VLESS 节点的延迟，每 30 分
 ## 图标
 
 `icon/AppIcon.icns` 由 `swift icon/make.swift icon/avatar.png icon/AppIcon.icns` 生成；换头像时替换 `icon/avatar.png` 再运行一次。
+
+## 开机自启
+
+装进「应用程序」后首次运行默认开启，可在首页底部、状态栏菜单或系统设置的登录项里关闭。开机启动时只留状态栏，不弹主窗口。
