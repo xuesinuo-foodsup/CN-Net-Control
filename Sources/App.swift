@@ -286,6 +286,10 @@ final class Monitor: ObservableObject {
 struct Spark: View {
     struct Point: Equatable { let slot: Int; let value: Double? }
     let points: [Point]; let color: Color; let height: CGFloat
+    /// 数值对应的高度，0 为底、1 为顶。不给时按最大值自动缩放
+    var scale: ((Double) -> Double)?
+    /// 延迟的纵轴：0–200 ms 占下半，200–800 ms 占上半，两段各自均匀；超过 800 ms 画在顶端。分界与延迟灯的黄、红一致
+    static func delayHeight(_ ms: Double) -> Double { ms <= 200 ? max(ms, 0) / 400 : min(0.5 + (ms - 200) / 1200, 1) }
     /// 把历史里符合条件的轮次放到对应的格子
     static func points(_ h: [Sample], _ value: KeyPath<Sample, Double?>, where on: (Sample) -> Bool = { _ in true }) -> [Point] {
         h.enumerated().compactMap { i, s in on(s) ? Point(slot: Monitor.keep - h.count + i, value: s[keyPath: value]) : nil }
@@ -297,7 +301,8 @@ struct Spark: View {
             for q in points {
                 let x = 1 + (size.width - 2) * CGFloat(q.slot) / CGFloat(Monitor.keep - 1)
                 if let v = q.value {
-                    let pt = CGPoint(x: x, y: size.height * (1 - v / top))
+                    // 固定纵轴时上下各留 1 点，贴着顶端的线不会被裁掉一半
+                    let pt = CGPoint(x: x, y: scale.map { 1 + (size.height - 2) * (1 - $0(v)) } ?? size.height * (1 - v / top))
                     if drawing { p.addLine(to: pt) } else { p.move(to: pt); p.addLine(to: CGPoint(x: x + 0.5, y: pt.y)) }
                     drawing = true
                 } else {
@@ -314,6 +319,7 @@ struct Spark: View {
 struct Metric: View {
     let title: String, value: String, unit: String, detail: String, help: String
     let points: [Spark.Point]; let color: Color; let compact: Bool
+    var scale: ((Double) -> Double)?
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 1 : 4) {
             Text(title).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary)
@@ -321,7 +327,7 @@ struct Metric: View {
                 Text(value).font(.system(size: compact ? 15 : 24, weight: .semibold)).monospacedDigit()
                 Text(unit).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary)
             }
-            Spark(points: points, color: color, height: compact ? 24 : 34)
+            Spark(points: points, color: color, height: compact ? 24 : 34, scale: scale)
             Text(detail).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary).monospacedDigit()
         }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).help(help)
     }
@@ -357,8 +363,8 @@ struct NodeCharts: View {
         let tested = h.filter(\.tested).compactMap(\.mbps), when = sp.map { clock($0.time) + " 测" } ?? "暂无数据"
         let delay = stats(h.compactMap(\.delayMs)) + range
         FourToOne(spacing: compact ? 10 : 24) {
-            Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: delay, help: delay,
-                   points: Spark.points(h, \.delayMs), color: .blue, compact: compact)
+            Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: delay, help: delay + "\n纵轴：中间是 200 ms，顶端是 800 ms 及以上",
+                   points: Spark.points(h, \.delayMs), color: .blue, compact: compact, scale: Spark.delayHeight)
             Metric(title: "下载速度", value: sp?.mbps.map { String(format: compact && $0 >= 10 ? "%.0f" : "%.1f", $0) } ?? "–", unit: "Mbps", detail: when,
                    help: stats(tested) + " · 最近一次 " + when, points: Spark.points(h, \.mbps, where: \.tested), color: .teal, compact: compact)
         }
