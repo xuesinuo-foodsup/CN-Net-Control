@@ -39,6 +39,25 @@ import Foundation
             let m = Monitor(); await wait(1.5)
             check("初次安装没有节点，也不监控", m.nodes.isEmpty && m.shownNode(nil) == nil && m.linesCheck.light == .none && caf == 0 && cores == 0)
             m.shutdown()
+        case "restore":
+            // 昨天 50 条、今天 40 条旧记录，每 10 条带一次测速；最后一条在 1 小时前
+            Files.prepare()
+            let ns = try! Files.loadNodes(), l = try! VlessLink(ns[0].link)
+            let end = Date().addingTimeInterval(-3600)
+            for i in 0..<90 {
+                var s = Sample(); s.time = end.addingTimeInterval(Double(i - 89) * 60 - (i < 50 ? 86400 : 0)); s.node = ns[0].name; s.server = "\(l.host):\(l.port)"
+                s.delayMs = Double(i); if i % 10 == 0 { s.mbps = Double(i) }; if i == 85 { s.status = "fail"; s.delayMs = nil; s.error = "延迟：超时" }
+                try! Files.append(s)
+            }
+            let m = Monitor(), id = ns[0].id; m.nextRun = nil; await wait(1.5)
+            let h = m.history[id] ?? [], sp = m.speeds[id] ?? []
+            check("重启后恢复最近 60 次，顺序正确，跨天", h.count == 60 && h.first?.delayMs == 30 && h.last?.delayMs == 89 && zip(h, h.dropFirst()).allSatisfy { $0.time < $1.time })
+            check("失败的那次仍是断点", h[55].status == "fail" && h[55].delayMs == nil)
+            check("恢复测速记录", sp.map(\.mbps) == stride(from: 0.0, to: 90, by: 10).map { $0 })
+            check("1 小时前的结果不当成现状", m.latest(id) == nil && m.linesCheck.light == .none)
+            await round(m); let h2 = m.history[id] ?? []
+            check("新结果接在旧数据后面", h2.count == 60 && h2[58].delayMs == 89 && m.latest(id) != nil)
+            m.shutdown()
         case "home":
             let m = Monitor(); m.nodes.append(Node(name: "bad", link: "vless://11111111-2222-3333-4444-555555555555@127.0.0.1:1?type=tcp", enabled: true))
             func k(_ i: Int) -> String? { try? VlessLink(m.nodes[i].link).key }

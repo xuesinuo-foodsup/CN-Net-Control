@@ -25,7 +25,9 @@ final class Monitor: ObservableObject {
     @Published var sizeMB: Int { didSet { UserDefaults.standard.set(sizeMB, forKey: "sizeMB") } }
     /// 首页和状态栏展示的线路：v2rayN 当前使用的那条；它不在监控中时用第一条
     func shownNode(_ current: String?) -> Node? { active.first { current != nil && (try? VlessLink($0.link).key) == current } ?? active.first }
-    private func lastStatus(_ n: Node) -> String? { history[n.id]?.last?.status }
+    /// 当前结果。太旧的不算，避免把上次运行留下的数据当成现状
+    func latest(_ id: UUID) -> Sample? { history[id]?.last.flatMap { Date().timeIntervalSince($0.time) < 180 ? $0 : nil } }
+    private func lastStatus(_ n: Node) -> String? { latest(n.id)?.status }
     var linesCheck: Check { .lines(active.map(lastStatus)) }
     private var cores: [UUID: XrayCore] = [:]
     private var timer: Timer?
@@ -35,7 +37,7 @@ final class Monitor: ObservableObject {
     private var sinceSpeed = Probe.speedEvery       // 距上次测速的有效轮数，首轮就测
     private var epoch: [UUID: Int] = [:]            // 每次开关加一，用来识别测量途中被开关过的节点
     private var canSave = true
-    static let keep = 60
+    nonisolated static let keep = 60
 
     init() {
         let s = UserDefaults.standard.integer(forKey: "sizeMB")
@@ -50,8 +52,23 @@ final class Monitor: ObservableObject {
         for i in nodes.indices { nodes[i].enabled = true }
         save()
         refreshActivity()
+        Task { await restoreHistory() }
         let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
         RunLoop.main.add(t, forMode: .common); timer = t
+    }
+
+    /// 从日志恢复折线图。读日志期间可能已有新结果，接在后面
+    private func restoreHistory() async {
+        let list = nodes.compactMap { n in (try? VlessLink(n.link)).map { (id: n.id, name: n.name, server: "\($0.host):\($0.port)") } }
+        let r = await bg { Files.recent(list, keep: Self.keep) }
+        func merge(_ old: [Sample], _ new: [Sample]?) -> [Sample] {
+            let new = new ?? [], start = new.first?.time ?? .distantFuture
+            return Array((old.filter { $0.time < start.addingTimeInterval(-1) } + new).suffix(Self.keep))
+        }
+        for (id, v) in r where nodes.contains(where: { $0.id == id }) {
+            if !v.all.isEmpty { history[id] = merge(v.all, history[id]) }
+            if !v.speed.isEmpty { speeds[id] = merge(v.speed, speeds[id]) }
+        }
     }
 
     var active: [Node] { nodes.filter(\.enabled) }
@@ -285,7 +302,7 @@ struct NodeStatus: View {
     @ObservedObject var m: Monitor
     let node: Node
     var body: some View {
-        let last = m.history[node.id]?.last
+        let last = m.latest(node.id)
         let (label, color): (String, Color) = {
             guard node.enabled else { return ("已停止", .secondary) }
             switch last?.status {
@@ -314,13 +331,13 @@ struct NodeMetrics: View {
         return String(format: "平均 %.0f · 最低 %.0f · 最高 %.0f", v.reduce(0, +) / Double(v.count), v.min()!, v.max()!)
     }
     var body: some View {
-        let h = m.history[node.id] ?? [], last = h.last, sp = m.speeds[node.id] ?? []
+        let h = m.history[node.id] ?? [], last = m.latest(node.id), sp = m.speeds[node.id] ?? []
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 24) {
                 Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms",
                        detail: stats(h.compactMap(\.delayMs)), values: h.map(\.delayMs), color: .blue)
                 Metric(title: "下载速度", value: sp.last?.mbps.map { String(format: "%.1f", $0) } ?? "–", unit: "Mbps",
-                       detail: stats(sp.compactMap(\.mbps)) + (sp.last.map { " · " + $0.time.formatted(date: .omitted, time: .shortened) + " 测" } ?? ""),
+                       detail: stats(sp.compactMap(\.mbps)) + (sp.last.map { " · " + $0.time.formatted(date: Calendar.current.isDateInToday($0.time) ? .omitted : .abbreviated, time: .shortened) + " 测" } ?? ""),
                        values: sp.map(\.mbps), color: .teal)
             }
             HStack {

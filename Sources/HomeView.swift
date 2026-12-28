@@ -21,7 +21,7 @@ struct HomeView: View {
                     }
                     HStack(alignment: .top, spacing: 24) {
                         check("IPv6设置", net.ipv6Check)
-                        check("代理延迟", .delay(node.flatMap { m.history[$0.id]?.last }))
+                        check("代理延迟", .delay(node.flatMap { m.latest($0.id) }))
                         check("线路良率", m.linesCheck)
                     }
                 }.card()
@@ -131,7 +131,7 @@ struct MenuBarLabel: View {
     @AppStorage(MenuBar.speedKey) private var showSpeed = true
     @AppStorage(MenuBar.v6Key) private var showV6 = true
     var body: some View {
-        let n = m.shownNode(net.v2rayN?.currentKey), last = n.flatMap { m.history[$0.id]?.last }
+        let n = m.shownNode(net.v2rayN?.currentKey), last = n.flatMap { m.latest($0.id) }
         let t = MenuBar.title(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps },
                               v6: net.ipv6Check.light, showDelay: showDelay, showSpeed: showSpeed, showV6: showV6)
         // 三项都不显示时留一个图标，否则状态栏里就找不到它了
