@@ -7,5 +7,5 @@ ditto "build/CN Net Control.app" "$S/CN Net Control.app"; ln -s /Applications "$
 mkdir -p dist; chmod 700 dist
 V=$(plutil -extract CFBundleShortVersionString raw "build/CN Net Control.app/Contents/Info.plist")
 OUT="dist/CN-Net-Control-$V-arm64.dmg"
-hdiutil create -quiet -ov -volname CN Net Control -srcfolder "$S" -format UDZO "$OUT"
+hdiutil create -quiet -ov -volname "CN Net Control" -srcfolder "$S" -format UDZO "$OUT"
 ls -lh dist
