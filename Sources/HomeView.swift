@@ -252,16 +252,15 @@ extension Light {
     }
 }
 
-/// 状态栏图标：左键直接打开窗口，右键才有菜单
-@MainActor final class StatusBar: NSObject {
+/// 状态栏图标，左键、右键都弹出菜单
+@MainActor final class StatusBar: NSObject, NSMenuDelegate {
     static let shared = StatusBar()
     private(set) var item: NSStatusItem?
     private var shown: [MenuBar.Item]?, subs: Set<AnyCancellable> = []
 
     func start() {
         let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength); item = i
-        i.button?.target = self; i.button?.action = #selector(click)
-        i.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        let menu = NSMenu(); menu.delegate = self; i.menu = menu
         // 通知在值改变之前发出，合并后稍等再取
         Publishers.Merge3(Monitor.shared.objectWillChange.map { _ in }, NetStatus.shared.objectWillChange.map { _ in },
                           NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in })
@@ -283,16 +282,16 @@ extension Light {
         item?.button?.image = t.isEmpty ? NSImage(systemSymbolName: "network", accessibilityDescription: "CN Net Control") : MenuBar.image(t)
     }
 
-    @objc private func click() {
-        let e = NSApp.currentEvent
-        guard e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true, let b = item?.button else { return Windows.shared.open() }
-        let menu = NSMenu()
-        for (t, a) in [("打开主窗口", #selector(main)), ("打开悬浮窗", #selector(float)), ("", nil), ("退出 CN Net Control", #selector(quit))] as [(String, Selector?)] {
-            if let a { menu.addItem(withTitle: t, action: a, keyEquivalent: "").target = self } else { menu.addItem(.separator()) }
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 5), in: b)
+    /// 每次弹出前按当前窗口状态重写菜单
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func add(_ t: String, _ a: Selector) { menu.addItem(withTitle: t, action: a, keyEquivalent: "").target = self }
+        add((Windows.shared.isShown(.float) ? "隐藏" : "显示") + "悬浮窗", #selector(float))
+        add((Windows.shared.isShown(.main) ? "隐藏" : "显示") + "主窗口", #selector(main))
+        menu.addItem(.separator())
+        add("退出", #selector(quit))
     }
-    @objc private func main() { Windows.shared.show(.main) }
-    @objc private func float() { Windows.shared.show(.float) }
+    @objc private func main() { Windows.shared.toggle(.main) }
+    @objc private func float() { Windows.shared.toggle(.float) }
     @objc private func quit() { NSApp.terminate(nil) }
 }

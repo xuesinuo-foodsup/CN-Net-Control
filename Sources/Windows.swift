@@ -19,7 +19,7 @@ import SwiftUI
         set { store.set(newValue, forKey: "windowOpen") }
     }
 
-    /// 打开上次的样式。启动程序、点状态栏、点程序坞、点通知都走这里
+    /// 打开上次的样式。启动程序、点程序坞、点通知都走这里
     func open() { show(style) }
     /// 开机自启：恢复关机前的样子，当时没开窗口就只留状态栏
     func openAtLogin() { if wasOpen { open() } }
@@ -36,6 +36,15 @@ import SwiftUI
             NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil)
         }
         style = s; wasOpen = true
+    }
+    /// 最小化到程序坞的主窗口算没有显示
+    func isShown(_ s: Style) -> Bool {
+        switch s { case .main: (window?.isVisible ?? false) && window?.isMiniaturized == false; case .float: panel?.isVisible ?? false }
+    }
+    /// 状态栏菜单用：显示着就隐藏，没显示就显示（同时收起另一个）
+    func toggle(_ s: Style) {
+        if !isShown(s) { return show(s) }
+        switch s { case .main: window?.close(); case .float: closePanel() }
     }
     func closePanel() { hidePanel(); wasOpen = false }
     private func hidePanel() { if let p = panel, p.isVisible { savePosition(); p.orderOut(nil) } }

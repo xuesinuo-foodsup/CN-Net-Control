@@ -66,11 +66,18 @@ import Foundation
                 await wait(0.3)
             }
             await click(18); check("点叉关闭", up() == [false, false])
-            // 状态栏左键
-            let bar = StatusBar.shared; bar.start(); await wait(0.3)
-            bar.item!.button!.performClick(nil); await wait(0.3); check("点状态栏，打开上次的悬浮窗，位置不变", up() == [false, true] && p.frame.maxY == top && bar.item!.menu == nil)
+            // 状态栏菜单
+            let bar = StatusBar.shared; bar.start(); let menu = bar.item!.menu!
+            func titles() -> [String] { bar.menuNeedsUpdate(menu); return menu.items.filter { !$0.isSeparatorItem }.map(\.title) }
+            func pick(_ i: Int) async { bar.menuNeedsUpdate(menu); menu.performActionForItem(at: i); await wait(0.4) }
+            check("菜单：都没显示", titles() == ["显示悬浮窗", "显示主窗口", "退出"])
+            await pick(0); check("菜单显示悬浮窗，位置不变", up() == [false, true] && p.frame.maxY == top && titles() == ["隐藏悬浮窗", "显示主窗口", "退出"])
+            await pick(1); check("菜单显示主窗口，悬浮窗收起", up() == [true, false] && titles() == ["显示悬浮窗", "隐藏主窗口", "退出"])
+            await pick(0); check("菜单显示悬浮窗，主窗口收起", up() == [false, true])
             await click(44); check("点返回，切到主窗口", up() == [true, false])
-            f.window!.close(); bar.item!.button!.performClick(nil); await wait(0.3); check("点状态栏，打开上次的主窗口", up() == [true, false])
+            await pick(1); check("菜单隐藏主窗口", up() == [false, false] && titles()[1] == "显示主窗口")
+            await pick(0); await pick(0); check("菜单隐藏悬浮窗", up() == [false, false])
+            f.openAtLogin(); check("隐藏后重启仍只留状态栏", up() == [false, false])
             Files.store.removePersistentDomain(forName: "local.proxymonitor.test")
             Monitor.shared.shutdown()
         case "alert":
