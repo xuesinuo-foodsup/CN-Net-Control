@@ -23,6 +23,12 @@ final class Monitor: ObservableObject {
     private var noticeID = 0
     @Published var nextRun: Date?
     @Published var sizeMB: Int { didSet { UserDefaults.standard.set(sizeMB, forKey: "sizeMB") } }
+    /// 首页和状态栏展示的线路
+    @Published var shownID: UUID? { didSet { UserDefaults.standard.set(shownID?.uuidString, forKey: "shownNode") } }
+    var shownNode: Node? { active.first { $0.id == shownID } ?? active.first }
+    private func lastStatus(_ n: Node) -> String? { history[n.id]?.last?.status }
+    var normalCount: Int { active.filter { ["ok", "partial"].contains(lastStatus($0)) }.count }
+    var measuredCount: Int { active.filter { lastStatus($0) != nil }.count }
     private var cores: [UUID: XrayCore] = [:]
     private var timer: Timer?
     private var activity: NSObjectProtocol?
@@ -37,12 +43,10 @@ final class Monitor: ObservableObject {
         let s = UserDefaults.standard.integer(forKey: "sizeMB")
         sizeMB = s == 0 ? 5 : s
         signal(SIGPIPE, SIG_IGN)   // 核心意外退出时，写它的标准输入不应拖垮 App
+        shownID = UserDefaults.standard.string(forKey: "shownNode").flatMap { UUID(uuidString: $0) }
         Files.prepare(); Files.reapOrphans()
         do { nodes = try Files.loadNodes() }
         catch { canSave = false; notice = "节点文件读取失败，本次不会覆盖它：\(Files.nodes.path)" }
-        if canSave {
-            do { _ = try Files.importBundled(into: &nodes) } catch { notice = "导入内置节点失败：\(error.localizedDescription)" }
-        }
         // 打开程序时默认开启全部监控
         for i in nodes.indices { nodes[i].enabled = true }
         save()
@@ -258,17 +262,12 @@ struct Metric: View {
     }
 }
 
-struct NodeCard: View {
+/// 名称旁边的地址和状态，首页和监控页共用
+struct NodeStatus: View {
     @ObservedObject var m: Monitor
     let node: Node
-    @State private var confirm = false
-
-    private func stats(_ v: [Double]) -> String {
-        guard !v.isEmpty else { return "暂无数据" }
-        return String(format: "平均 %.0f · 最低 %.0f · 最高 %.0f", v.reduce(0, +) / Double(v.count), v.min()!, v.max()!)
-    }
     var body: some View {
-        let h = m.history[node.id] ?? [], last = h.last, sp = m.speeds[node.id] ?? []
+        let last = m.history[node.id]?.last
         let (label, color): (String, Color) = {
             guard node.enabled else { return ("已停止", .secondary) }
             switch last?.status {
@@ -280,16 +279,25 @@ struct NodeCard: View {
             default: return ("断连", .red)
             }
         }()
+        HStack(spacing: 8) {
+            Text((try? VlessLink(node.link)).map { "\($0.host):\(String($0.port))" } ?? "").foregroundStyle(.secondary).font(.callout)
+            Circle().fill(color).frame(width: 9, height: 9)
+            Text(label).font(.callout).foregroundStyle(color)
+        }
+    }
+}
+
+/// 延迟、下载速度、折线图和最近一次结果，首页和监控页共用
+struct NodeMetrics: View {
+    @ObservedObject var m: Monitor
+    let node: Node
+    private func stats(_ v: [Double]) -> String {
+        guard !v.isEmpty else { return "暂无数据" }
+        return String(format: "平均 %.0f · 最低 %.0f · 最高 %.0f", v.reduce(0, +) / Double(v.count), v.min()!, v.max()!)
+    }
+    var body: some View {
+        let h = m.history[node.id] ?? [], last = h.last, sp = m.speeds[node.id] ?? []
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Circle().fill(color).frame(width: 9, height: 9)
-                Text(node.name).font(.headline)
-                Text((try? VlessLink(node.link)).map { "\($0.host):\(String($0.port))" } ?? "").foregroundStyle(.secondary).font(.callout)
-                Text(label).font(.callout).foregroundStyle(color)
-                Spacer()
-                Toggle("监控", isOn: Binding(get: { node.enabled }, set: { m.set(node.id, $0) })).toggleStyle(.switch)
-                Button { confirm = true } label: { Image(systemName: "trash") }.buttonStyle(.borderless).help("删除节点")
-            }
             HStack(spacing: 24) {
                 Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms",
                        detail: stats(h.compactMap(\.delayMs)), values: h.map(\.delayMs), color: .blue)
@@ -304,8 +312,25 @@ struct NodeCard: View {
                 if let e = last?.error, !e.isEmpty { Text("· " + e).foregroundStyle(.red).lineLimit(1) }
             }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
-        .padding(16)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+    }
+}
+
+struct NodeCard: View {
+    @ObservedObject var m: Monitor
+    let node: Node
+    @State private var confirm = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(node.name).font(.headline)
+                NodeStatus(m: m, node: node)
+                Spacer()
+                Toggle("监控", isOn: Binding(get: { node.enabled }, set: { m.set(node.id, $0) })).toggleStyle(.switch)
+                Button { confirm = true } label: { Image(systemName: "trash") }.buttonStyle(.borderless).help("删除节点")
+            }
+            NodeMetrics(m: m, node: node)
+        }
+        .card()
         .confirmationDialog("删除“\(node.name)”？已写入的日志会保留。", isPresented: $confirm) {
             Button("删除", role: .destructive) { m.remove(node.id) }
             Button("取消", role: .cancel) {}
@@ -358,16 +383,23 @@ struct MonitorView: View {
 
 struct ContentView: View {
     @ObservedObject var m = Monitor.shared
-    @AppStorage("tab") private var tab = "monitor"
+    // 每次打开都从首页开始；-page 启动参数只用于测试
+    @State private var page = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["page"] as? String ?? "home"
     var body: some View {
-        Group { if tab == "stats" { StatsView(m: m) } else { MonitorView(m: m) } }
-            .frame(minWidth: 780, minHeight: 480)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Picker("页面", selection: $tab) { Text("监控").tag("monitor"); Text("统计").tag("stats") }
-                        .pickerStyle(.segmented).labelsHidden()
-                }
+        Group {
+            switch page {
+            case "monitor": MonitorView(m: m)
+            case "stats": StatsView(m: m)
+            default: HomeView(m: m) { page = "monitor" }
             }
+        }
+        .frame(minWidth: 780, minHeight: 480)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("页面", selection: $page) { Text("首页").tag("home"); Text("监控").tag("monitor"); Text("统计").tag("stats") }
+                    .pickerStyle(.segmented).labelsHidden()
+            }
+        }
     }
 }
 
@@ -380,6 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct ProxyMonitorApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var d
     var body: some Scene {
-        Window("代理监控", id: "main") { ContentView() }.defaultSize(width: 860, height: 600)
+        Window("CN Net Control", id: "main") { ContentView() }.defaultSize(width: 860, height: 640)
+        MenuBarExtra { MenuBarMenu() } label: { MenuBarLabel() }
     }
 }

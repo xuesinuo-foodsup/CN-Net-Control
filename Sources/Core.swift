@@ -182,14 +182,14 @@ enum Net {
         return Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
     }
 
-    /// 直接向公共 DNS 查 A 记录，避免结果受 v2rayN 的 DNS 影响
-    static func resolve(_ host: String, iface: String) -> String? {
+    /// 直接向公共 DNS 查 A（或 AAAA）记录，避免结果受 v2rayN 的 DNS 影响
+    static func resolve(_ host: String, iface: String, v6: Bool = false) -> String? {
         if addr(host, 0) != nil { return host }
-        for s in dnsServers { if let ip = query(host, s, iface) { return ip } }
+        for s in dnsServers { if let ip = query(host, s, iface, v6) { return ip } }
         return nil
     }
 
-    private static func query(_ host: String, _ server: String, _ iface: String) -> String? {
+    private static func query(_ host: String, _ server: String, _ iface: String, _ v6: Bool) -> String? {
         guard let a = addr(server, 53), let fd = openSocket(SOCK_DGRAM, iface) else { return nil }
         defer { close(fd) }
         var tv = timeval(tv_sec: 1, tv_usec: 500_000)
@@ -201,7 +201,7 @@ enum Net {
             guard l.utf8.count < 64 else { return nil }
             m.append(UInt8(l.utf8.count)); m += Array(l.utf8)
         }
-        m += [0, 0, 1, 0, 1]
+        m += [0, 0, v6 ? 28 : 1, 0, 1]
         guard send(fd, m, m.count, 0) == m.count else { return nil }
         var b = [UInt8](repeating: 0, count: 2048)
         let n = recv(fd, &b, b.count, 0)
@@ -215,7 +215,10 @@ enum Net {
             let type = Int(b[o]) << 8 | Int(b[o + 1]), len = Int(b[o + 8]) << 8 | Int(b[o + 9])
             o += 10
             guard o + len <= n else { return nil }
-            if type == 1, len == 4 { return b[o..<o + 4].map(String.init).joined(separator: ".") }
+            if v6, type == 28, len == 16 {
+                return stride(from: o, to: o + 16, by: 2).map { String(Int(b[$0]) << 8 | Int(b[$0 + 1]), radix: 16) }.joined(separator: ":")
+            }
+            if !v6, type == 1, len == 4 { return b[o..<o + 4].map(String.init).joined(separator: ".") }
             o += len
         }
         return nil
@@ -426,21 +429,6 @@ enum Files {
     static func loadNodes() throws -> [Node] {
         guard FileManager.default.fileExists(atPath: nodes.path) else { return [] }
         return try JSONDecoder().decode([Node].self, from: Data(contentsOf: nodes))
-    }
-    /// 打包时内置的节点（build.sh --with-nodes 才有）。每台电脑只导入一次，之后用户删掉的不会再加回来
-    static func importBundled(into nodes: inout [Node], from url: URL? = Bundle.main.url(forResource: "default-nodes", withExtension: "json")) throws -> Bool {
-        struct Preset: Decodable { let name: String, link: String }
-        let mark = support.appendingPathComponent("bundled-imported")
-        guard let url, !FileManager.default.fileExists(atPath: mark.path) else { return false }
-        func key(_ l: String) -> String { l.components(separatedBy: "#")[0] }
-        for p in try JSONDecoder().decode([Preset].self, from: Data(contentsOf: url)) where !nodes.contains(where: { key($0.link) == key(p.link) }) {
-            var name = p.name, i = 2
-            while nodes.contains(where: { $0.name == name }) { name = "\(p.name)-\(i)"; i += 1 }
-            nodes.append(Node(name: name, link: p.link))
-        }
-        try saveNodes(nodes)
-        try Data().write(to: mark)
-        return true
     }
     static func saveNodes(_ n: [Node]) throws {
         try JSONEncoder().encode(n).write(to: nodes, options: .atomic)

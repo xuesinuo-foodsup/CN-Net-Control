@@ -1,10 +1,13 @@
-# 代理监控
+# CN Net Control
+
+（原名“代理监控”。应用标识和数据目录沿用 ProxyMonitor，升级后节点和日志不丢）
 
 macOS 桌面客户端：每分钟测一次各 VLESS 节点的延迟，每 20 次测一次下载速度，写入本地 CSV。
 
 - 自带 Xray 核心，每个节点一个独立进程，出站绑定物理网卡，不经过 v2rayN（含 TUN），v2rayN 开关与否都能测。
-- 编译：`./build.sh`，产物在 `build/`；安装：先退出 App，再 `ditto build/代理监控.app ~/Applications/代理监控.app`
-- 内置节点：`./build.sh --with-nodes && ./package.sh`，把本机当前节点（含密钥，明文）放进 App，DMG 文件名带“含节点”，只能发给有权使用的人。每台电脑首次启动时导入一次。
+- 编译：`./build.sh`，产物在 `build/`；安装：先退出 App，再 `ditto "build/CN Net Control.app" ~/Applications/"CN Net Control.app"`
+- 安装包不含任何节点，首次打开时列表为空。
+- 首页的公网 IP 直连查询 ipv4/ipv6.ddnspod.com，失败时用 www.cloudflare.com；每 10 分钟或网络变化时刷新。
 - 日志：`~/Library/Logs/ProxyMonitor/proxy-日期.csv`（不含节点密钥）
 - 节点：`~/Library/Application Support/ProxyMonitor/nodes.json`（含密钥，仅本人可读，不要外发）
 - 测试：`tests/run.sh`（用隔离目录和本机节点真实联网，不影响正在用的 App 和日志）

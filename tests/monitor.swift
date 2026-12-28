@@ -35,6 +35,26 @@ import Foundation
             for _ in 0..<30 { m.setAll(true); m.setAll(false) }; await c("快速开关后停止", 0)
             m.remove(ids[0]); m.set(ids[1], true); await c("删一个留一个", 1); m.remove(ids[1]); await c("删除最后一个", 0)
             m.shutdown()
+        case "fresh":
+            let m = Monitor(); await wait(1.5)
+            check("初次安装没有节点，也不监控", m.nodes.isEmpty && m.shownNode == nil && m.normalCount == 0 && caf == 0 && cores == 0)
+            m.shutdown()
+        case "home":
+            let m = Monitor(); m.nodes.append(Node(name: "bad", link: "vless://11111111-2222-3333-4444-555555555555@127.0.0.1:1?type=tcp", enabled: true))
+            check("首轮前正常数为 0", m.normalCount == 0 && m.measuredCount == 0 && m.active.count == 3)
+            m.shownID = m.nodes[1].id
+            await round(m); check("正常 2 / 监控 3", m.normalCount == 2 && m.measuredCount == 3)
+            check("展示所选线路", m.shownNode?.id == m.nodes[1].id)
+            m.set(m.nodes[1].id, false); check("所选线路停止后换成仍在监控的", m.shownNode?.id == m.nodes[0].id && m.normalCount == 1)
+            m.shutdown(); UserDefaults.standard.removeObject(forKey: "shownNode")
+            func t(_ s: String?, _ d: Double?, _ v: Double?, _ x: NetInfo.V6, _ a: Bool, _ b: Bool, _ c: Bool) -> String { MenuBar.title(status: s, delay: d, mbps: v, v6: x, showDelay: a, showSpeed: b, showV6: c) }
+            check("状态栏文字", t("ok", 97.6, 21.4, .online, true, true, true) == "98ms ↓21Mbps IPv6 ✓" && t("fail", nil, 7.34, .addressOnly, true, true, true) == "断连 ↓7.3Mbps IPv6 ✗"
+                && t(nil, nil, nil, .none, true, false, false) == "–ms" && t("ok", 1, 1, .online, false, false, false) == "")
+            check("IP 解析", NetInfo.parseIP("fl=1\nip=1.2.3.4\nts=1", v6: false) == "1.2.3.4" && NetInfo.parseIP("240e:1::5\n", v6: true) == "240e:1::5" && NetInfo.parseIP("<html>", v6: false) == nil)
+            check("公网 IPv6 判断", NetInfo.isGlobalV6("240e:3b7::1") && !NetInfo.isGlobalV6("fe80::1") && !NetInfo.isGlobalV6("fd00::1") && !NetInfo.isGlobalV6("2::1"))
+            let n = NetInfo.load(), aaaa = Net.resolve("ipv6.ddnspod.com", iface: n.iface, v6: true)
+            check("本机网络信息", !n.v4Local.isEmpty && !n.v4Public.isEmpty && n.mac.count == 17 && n.hardwareMac.count == 17, "\(n.kind) IPv6=\(n.ipv6)")
+            check("AAAA 查询", aaaa.map { NetInfo.parseIP($0, v6: true) != nil } ?? false, aaaa ?? "")
         case "missing":
             XrayCore.binary = URL(fileURLWithPath: "/nonexistent/core")
             let m = Monitor(); await round(m)
