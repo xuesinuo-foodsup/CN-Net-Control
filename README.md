@@ -41,3 +41,7 @@ macOS 桌面客户端：每分钟测一次各 VLESS 节点的延迟，每 30 分
 - 首页和状态栏展示 v2rayN 当前使用的线路，它不在监控中时展示第一条。
 - IPv6设置检测：本机网卡有公网 IPv6 地址时，v2rayN 的 Tun 模式设置必须开启「启用 IPv6」（否则真实 IPv6 会泄露），没有时必须关闭。
 - 代理延迟：150 ms 以下绿，1000 ms 以下黄，其余和断连为红。线路良率：全通绿，全断红，其余黄。
+
+## 图标
+
+`icon/AppIcon.icns` 由 `swift icon/make.swift icon/avatar.png icon/AppIcon.icns` 生成；换头像时替换 `icon/avatar.png` 再运行一次。

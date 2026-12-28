@@ -7,6 +7,7 @@ APP="build/CN Net Control.app"
 mkdir -p build; chmod 700 build; rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 Sources/*.swift -o "$APP/Contents/MacOS/CNNetControl"
 cp "$CORE" "$APP/Contents/Resources/proxymonitor-core"
+cp icon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 chmod 755 "$APP/Contents/Resources/proxymonitor-core"
 cat > "$APP/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -17,9 +18,10 @@ cat > "$APP/Contents/Info.plist" <<'P'
 <key>CFBundleName</key><string>CN Net Control</string>
 <key>CFBundleDisplayName</key><string>CN Net Control</string>
 <key>CFBundleExecutable</key><string>CNNetControl</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.6</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>1.6.1</string>
+<key>CFBundleVersion</key><string>9</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
