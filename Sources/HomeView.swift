@@ -174,7 +174,10 @@ struct MenuBarLabel: View {
     @AppStorage(MenuBar.delayKey) private var showDelay = true
     @AppStorage(MenuBar.speedKey) private var showSpeed = true
     @AppStorage(MenuBar.v6Key) private var showV6 = true
+    @Environment(\.openWindow) private var openWindow
     var body: some View {
+        // 状态栏一直都在，借它提供打开主窗口的办法给通知用
+        let _ = Notifier.shared.openMain = { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
         let n = m.shownNode(net.v2rayN?.currentKey), last = n.flatMap { m.latest($0.id) }
         let t = MenuBar.items(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps },
                               v6: net.ipv6Check.light, showDelay: showDelay, showSpeed: showSpeed, showV6: showV6)

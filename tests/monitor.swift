@@ -39,6 +39,25 @@ import Foundation
             let m = Monitor(); await wait(1.5)
             check("初次安装没有节点，也不监控", m.nodes.isEmpty && m.shownNode(nil) == nil && m.linesCheck.light == .none && caf == 0 && cores == 0)
             m.shutdown()
+        case "alert":
+            let suite = "local.proxymonitor.unittest", d = UserDefaults(suiteName: suite)!; d.removePersistentDomain(forName: suite)
+            var now = Light.green, posts = 0, clears = 0, allowed = true
+            func make() -> IPv6Alert { IPv6Alert(delay: 0.1, store: d, recheck: { Check(light: now) }, post: { _ in if allowed { posts += 1 }; return allowed }, clear: { clears += 1 }) }
+            var a = make()
+            func see(_ l: Light, _ s: Double = 0.4) async { now = l; a.feed(l); await wait(s) }
+            await see(.green); check("一开始就通过，不提醒", posts == 0)
+            await see(.red); check("变为不通过，提醒一次", posts == 1)
+            for _ in 0..<5 { await see(.red, 0.15) }; check("反复检测不再提醒", posts == 1)
+            await see(.none); await see(.red); check("中途断网再恢复，不重复提醒", posts == 1)
+            a = make(); await see(.red); check("重启 App 后不重复提醒", posts == 1)
+            await see(.green, 0.03); await see(.red); check("短暂误判为通过，不重复提醒", posts == 1 && clears == 0)
+            await see(.green); await see(.red); check("改对后再次出错，重新提醒", posts == 2 && clears == 1)
+            await see(.green); await see(.red, 0.03); await see(.green); check("短暂误判为不通过，不提醒", posts == 2)
+            a.feed(.red); now = .green; await wait(0.4); check("复查结果不一致，不提醒", posts == 2)
+            allowed = false; await see(.red); allowed = true; await see(.red); check("没有权限时不算提醒过，授权后补上", posts == 3)
+            now = .green; a.feed(.green); await wait(0.4); now = .red
+            for _ in 0..<4 { a.feed(.red); await wait(0.04) }; await wait(0.2); check("等待期间反复检测不会推迟提醒", posts == 4)
+            d.removePersistentDomain(forName: suite)
         case "rename":
             Files.prepare()
             let ns = try! Files.loadNodes(), a = ns[0], b = ns[1], now = Date()

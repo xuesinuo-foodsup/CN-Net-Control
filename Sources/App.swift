@@ -493,7 +493,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if e?.eventID == kAEOpenApplication, e?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem {
             DispatchQueue.main.async { NSApp.windows.filter { $0.canBecomeMain }.forEach { $0.close() } }
         }
-        MainActor.assumeIsolated { LoginItem.shared.enableOnce() }
+        MainActor.assumeIsolated { LoginItem.shared.enableOnce(); Notifier.shared.start() }
     }
     func applicationDidBecomeActive(_ n: Notification) { MainActor.assumeIsolated { LoginItem.shared.refresh() } }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
