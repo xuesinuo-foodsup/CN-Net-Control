@@ -101,7 +101,7 @@ import Foundation
             var m = Monitor(); m.setAll(false); while m.busy { await wait(0.05) }; await wait(0.5)
             check("拒绝空名和重名", m.rename(a.id, to: "  ") != nil && m.rename(a.id, to: b.name) != nil && m.nodes[0].name == a.name)
             check("改名两次", m.rename(a.id, to: " 新加坡 ") == nil && m.rename(a.id, to: "SG|主,\"线\"") == nil && m.nodes[0].name == "SG|主,\"线\"")
-            check("旧名不能给别的线路用", m.rename(b.id, to: a.name) != nil)
+            check("别的线路用过的旧名可以再用", m.rename(b.id, to: a.name) == nil && m.rename(b.id, to: b.name) == nil)
             func st() -> [NodeStats] { let d = Stats.lastDays(2); return try! Stats.load(from: d.0, to: d.1, nodes: m.nodes).nodes }
             check("统计并入新名", st().map(\.node) == [m.nodes[0].name, b.name] && st().map(\.tests) == [3, 1], "\(st().map(\.tests))")
             m.move(b.id, to: 0); check("置顶，统计页顺序一致", m.nodes.map(\.id) == [b.id, a.id] && st().map(\.node).first == b.name)
@@ -109,6 +109,13 @@ import Foundation
             m.shutdown()
             m = Monitor(); m.nextRun = nil; await wait(1)
             check("重启后名称、顺序、折线图都保留", m.nodes.map(\.id) == [b.id, a.id] && m.nodes[1].name == "SG|主,\"线\"" && m.history[a.id]?.count == 3)
+            // 删掉再加回来：新的 id 和用户 ID，地址端口不变
+            let back = Node(name: "回来", link: a.link.replacingOccurrences(of: "11111111-", with: "99999999-"))
+            m.remove(a.id); m.nodes.append(back); await m.restoreHistory([back])
+            check("删掉重新导入、换用户 ID，折线图和统计都接上", back.link != a.link && m.history[back.id]?.count == 3 && st().first { $0.node == "回来" }?.tests == 3 && m.duplicates(of: back).isEmpty)
+            m.nodes.append(a); m.nodes[m.nodes.count - 1].name = "SG|主,\"线\""; await m.restoreHistory([a])
+            check("地址端口相同的标为重复，其他的不标", m.duplicates(of: back).map(\.id) == [a.id] && m.duplicates(of: a).map(\.id) == [back.id] && m.duplicates(of: b).isEmpty)
+            m.remove(back.id)
             check("改回原名", m.rename(a.id, to: a.name) == nil && st().first { $0.node == a.name }?.tests == 3)
             m.shutdown()
         case "restore":
@@ -162,11 +169,13 @@ import Foundation
             let rule: [([L], L)] = [([.green, .green, .green], .green), ([.green, .yellow, .green], .green), ([.green, .yellow, .yellow], .yellow), ([.yellow, .yellow, .yellow], .yellow),
                                     ([.red, .green, .green], .red), ([.yellow, .yellow, .red], .red), ([.none, .yellow, .none], .green)]
             check("悬浮窗底色规则", rule.allSatisfy { Check.overall($0.0) == $0.1 })
-            func t(_ s: String?, _ d: Double?, _ v: Double?, _ x: Light, _ a: Bool, _ b: Bool, _ c: Bool, isp: String? = nil) -> [MenuBar.Item] { MenuBar.items(status: s, delay: d, mbps: v, v6: x, isp: isp ?? "", showDelay: a, showSpeed: b, showV6: c, showISP: isp != nil) }
+            func t(_ s: String?, _ d: Double?, _ v: Double?, _ x: Light, _ a: Bool, _ b: Bool, _ c: Bool, isp: String? = nil) -> [MenuBar.Item] { MenuBar.items(status: s, delay: d, mbps: v, lights: c ? [("IPv6", x)] : [], isp: isp ?? "", showDelay: a, showSpeed: b, showISP: isp != nil) }
             typealias I = MenuBar.Item
             check("状态栏各项", t("ok", 97.6, 21.4, .green, true, true, true) == [I(top: "98", unit: "ms"), I(top: "21", unit: "Mbps"), I(light: .green, unit: "IPv6")]
                 && t("fail", nil, 7.34, .red, true, true, false) == [I(top: "断连", unit: "ms"), I(top: "7.3", unit: "Mbps")]
                 && t(nil, nil, nil, .none, true, false, false) == [I(top: "–", unit: "ms")] && t("ok", 1, 1, .green, false, false, false).isEmpty)
+            let five = MenuBar.items(status: "ok", delay: 1, mbps: 1, lights: MenuBar.lights.map { ($0.name, .red) }, isp: "", showDelay: false, showSpeed: false, showISP: false)
+            check("状态栏五个灯，顺序同悬浮窗，默认只开 IPv6", five.map(\.unit) == ["Tun", "IPv6", "网络", "延迟", "良率"] && five.allSatisfy { $0.light == .red } && MenuBar.lights.filter { MenuBar.defaultOn($0.key) }.map(\.name) == ["IPv6"] && MenuBar.defaultOn(MenuBar.delayKey))
             check("状态栏运营商", t("ok", 1, 1, .green, false, false, false, isp: "联通") == [I(top: "联通", unit: "运营商")]
                 && t("ok", 1, 1, .green, false, false, false, isp: "") == [I(top: "–", unit: "运营商")] && t("ok", 1, 1, .green, false, false, false, isp: "Long Carrier Inc")[0].top == "Long Ca…")
             func w(_ d: Double) -> CGFloat { MenuBar.image(t("ok", d, 20, .green, true, true, true)).size.width }
@@ -216,7 +225,7 @@ import Foundation
             let once = await probe { $0 == 1 ? nil : 10 }; check("只失败一次不算断网", once == .online && calls >= 2)
             let down = await probe { _ in nil }; check("连续不通为断网", down == .unreachable && s.networkCheck.light == .red)
             let back = await probe { _ in 10 }; check("恢复后变绿", back == .online && s.networkCheck.light == .green)
-            let names = Check.all(Monitor.shared, s, nil); check("五个灯的顺序和短名", names.map(\.short) == ["Tun", "IPv6", "网络", "延迟", "良率"])
+            let names = Check.all(Monitor.shared, s, nil); check("五个灯的顺序和短名", names.map(\.short) == ["Tun", "IPv6", "网络", "延迟", "良率"] && names.map(\.short) == MenuBar.lights.map(\.name))
             Monitor.shared.shutdown()
         case "missing":
             XrayCore.binary = URL(fileURLWithPath: "/nonexistent/core")

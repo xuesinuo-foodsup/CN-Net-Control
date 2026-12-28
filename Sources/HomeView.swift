@@ -8,7 +8,6 @@ struct HomeView: View {
     let openMonitor: () -> Void
     @AppStorage(MenuBar.delayKey) private var showDelay = true
     @AppStorage(MenuBar.speedKey) private var showSpeed = true
-    @AppStorage(MenuBar.v6Key) private var showV6 = true
     @AppStorage(MenuBar.ispKey) private var showISP = true
 
     var body: some View {
@@ -28,14 +27,19 @@ struct HomeView: View {
                 }.card()
                 line(node)
                 network
-                HStack(spacing: 16) {
-                    Text("状态栏显示").foregroundStyle(.secondary)
-                    Toggle("延迟", isOn: $showDelay)
-                    Toggle("下载速度", isOn: $showSpeed)
-                    Toggle("IPv6设置", isOn: $showV6)
-                    Toggle("运营商", isOn: $showISP)
-                    Spacer()
-                    LoginToggle()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 16) {
+                        Text("状态栏数值").foregroundStyle(.secondary)
+                        Toggle("延迟", isOn: $showDelay)
+                        Toggle("下载速度", isOn: $showSpeed)
+                        Toggle("运营商", isOn: $showISP)
+                        Spacer()
+                        LoginToggle()
+                    }
+                    HStack(spacing: 16) {
+                        Text("状态栏指示灯").foregroundStyle(.secondary)
+                        ForEach(MenuBar.lights, id: \.key) { LightToggle(name: $0.name, key: $0.key) }
+                    }
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -117,6 +121,14 @@ struct HomeView: View {
     }
 }
 
+/// 一个指示灯是否放进状态栏
+private struct LightToggle: View {
+    let name: String
+    @AppStorage private var on: Bool
+    init(name: String, key: String) { self.name = name; _on = AppStorage(wrappedValue: MenuBar.defaultOn(key), key) }
+    var body: some View { Toggle(name, isOn: $on) }
+}
+
 extension View {
     func card() -> some View {
         padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -136,16 +148,20 @@ extension Check {
 
 enum MenuBar {
     static let delayKey = "menuDelay", speedKey = "menuSpeed", v6Key = "menuIPv6", ispKey = "menuISP"
+    /// 可放进状态栏的指示灯，名称和顺序与悬浮窗一致
+    static let lights: [(name: String, key: String)] = [("Tun", "menuTun"), ("IPv6", v6Key), ("网络", "menuNetwork"), ("延迟", "menuDelayLight"), ("良率", "menuLines")]
+    /// 后加的四个灯默认不显示，免得升级后状态栏突然变长
+    static func defaultOn(_ key: String) -> Bool { ![lights[0].key, lights[2].key, lights[3].key, lights[4].key].contains(key) }
 
     /// 一项：上面是数值或圆点，下面是单位
     struct Item: Equatable { var top = ""; var light: Light?; var unit: String }
 
     /// status 为 nil 表示没有监控中的线路或还没有结果
-    static func items(status: String?, delay: Double?, mbps: Double?, v6: Light, isp: String, showDelay: Bool, showSpeed: Bool, showV6: Bool, showISP: Bool) -> [Item] {
+    static func items(status: String?, delay: Double?, mbps: Double?, lights: [(name: String, light: Light)], isp: String, showDelay: Bool, showSpeed: Bool, showISP: Bool) -> [Item] {
         var p: [Item] = []
         if showDelay { p.append(Item(top: status == "fail" ? "断连" : status == "local_down" ? "断网" : delay.map { String(format: "%.0f", $0) } ?? "–", unit: "ms")) }
         if showSpeed { p.append(Item(top: mbps.map { String(format: $0 < 10 ? "%.1f" : "%.0f", $0) } ?? "–", unit: "Mbps")) }
-        if showV6 { p.append(Item(light: v6, unit: "IPv6")) }
+        p += lights.map { Item(light: $0.light, unit: $0.name) }
         // 国外运营商的名字可能很长，状态栏放不下
         if showISP { p.append(Item(top: isp.isEmpty ? "–" : isp.count > 8 ? isp.prefix(7) + "…" : isp, unit: "运营商")) }
         return p
@@ -162,11 +178,14 @@ enum MenuBar {
             return (i, t, u, ceil(max(t.size().width, u.size().width, i.light == nil ? text("000", 11, .medium).size().width : 0)))
         }
         let gap: CGFloat = 6, h: CGFloat = 22
-        let width = cells.map(\.3).reduce(0, +) + gap * 2 * CGFloat(max(cells.count - 1, 0))
+        // 相邻的指示灯是一组，靠近些、不画分隔线
+        func grouped(_ n: Int) -> Bool { n > 0 && items[n].light != nil && items[n - 1].light != nil }
+        let width = cells.map(\.3).reduce(0, +) + items.indices.dropFirst().reduce(0) { $0 + (grouped($1) ? gap : gap * 2) }
         let img = NSImage(size: NSSize(width: width, height: h), flipped: false) { _ in
             var x: CGFloat = 0
             for (n, (i, t, u, w)) in cells.enumerated() {
-                if n > 0 {
+                if n > 0 { x += grouped(n) ? gap : gap * 2 }
+                if n > 0, !grouped(n) {
                     NSColor.labelColor.withAlphaComponent(0.35).setFill()
                     NSRect(x: x - gap - 0.5, y: 4, width: 1, height: 14).fill()
                 }
@@ -175,7 +194,7 @@ enum MenuBar {
                     NSBezierPath(ovalIn: NSRect(x: x + w / 2 - 3.5, y: 11.5, width: 7, height: 7)).fill()
                 } else { t.draw(at: NSPoint(x: x + (w - t.size().width) / 2, y: 9)) }
                 u.draw(at: NSPoint(x: x + (w - u.size().width) / 2, y: 0.5))
-                x += w + gap * 2
+                x += w
             }
             return true
         }
@@ -210,10 +229,11 @@ extension Light {
 
     private func update() {
         let m = Monitor.shared, net = NetStatus.shared, d = UserDefaults.standard
-        func on(_ k: String) -> Bool { d.object(forKey: k) as? Bool ?? true }
+        func on(_ k: String) -> Bool { d.object(forKey: k) as? Bool ?? MenuBar.defaultOn(k) }
         let n = m.shownNode(net.v2rayN?.currentKey), last = n.flatMap { m.latest($0.id) }
-        let t = MenuBar.items(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps }, v6: net.ipv6Check.light, isp: net.info.isp,
-                              showDelay: on(MenuBar.delayKey), showSpeed: on(MenuBar.speedKey), showV6: on(MenuBar.v6Key), showISP: on(MenuBar.ispKey))
+        let t = MenuBar.items(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps },
+                              lights: zip(MenuBar.lights, Check.all(m, net, n)).filter { on($0.0.key) }.map { ($0.0.name, $0.1.check.light) }, isp: net.info.isp,
+                              showDelay: on(MenuBar.delayKey), showSpeed: on(MenuBar.speedKey), showISP: on(MenuBar.ispKey))
         guard t != shown else { return }
         shown = t
         // 全都不显示时留一个图标，否则状态栏里就找不到它了

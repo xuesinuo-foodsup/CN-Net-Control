@@ -52,14 +52,13 @@ final class Monitor: ObservableObject {
         for i in nodes.indices { nodes[i].enabled = true }
         save()
         refreshActivity()
-        Task { await restoreHistory() }
+        Task { await restoreHistory(nodes) }
         let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
         RunLoop.main.add(t, forMode: .common); timer = t
     }
 
-    /// 从日志恢复折线图。读日志期间可能已有新结果，接在后面
-    private func restoreHistory() async {
-        let list = nodes
+    /// 从日志恢复折线图，启动时和新加节点时用；删掉又加回来的节点由此接上以前的记录。读日志期间可能已有新结果，接在后面
+    func restoreHistory(_ list: [Node]) async {
         let r = await bg { Files.recent(list, keep: Self.keep, keepSpeed: Self.keepSpeed) }
         func merge(_ old: [Sample], _ new: [Sample]?, _ keep: Int) -> [Sample] {
             let new = new ?? [], start = new.first?.time ?? .distantFuture
@@ -82,17 +81,21 @@ final class Monitor: ObservableObject {
                 if has(v.key) { throw AppError("“\(v.name)” 已经在列表里") }
                 try await Task.detached { try XrayCore.validate(l) }.value
                 let name = uniqueName(v.name)
-                nodes.append(Node(name: name, link: l)); save()
-                notice = "已添加 \(name)" + (v.ignored.isEmpty ? "" : "。链接里的 \(v.ignored.joined(separator: "、")) 参数暂不支持，已忽略，可能连不上")
+                let n = Node(name: name, link: l), twins = duplicates(of: n)
+                nodes.append(n); save()
+                await restoreHistory([n])
+                notice = "已添加 \(name)" + (twins.isEmpty ? "" : "，它与“\(twins.map(\.name).joined(separator: "、"))”是同一个节点") + (v.ignored.isEmpty ? "" : "。链接里的 \(v.ignored.joined(separator: "、")) 参数暂不支持，已忽略，可能连不上")
             } catch { notice = error.localizedDescription; return false }
         }
         return !links.isEmpty
     }
 
     private func has(_ key: String) -> Bool { nodes.contains { (try? VlessLink($0.link).key) == key } }
+    /// 列表里与它地址、端口都相同的其他节点
+    func duplicates(of n: Node) -> [Node] { nodes.filter { $0.id != n.id && !n.server.isEmpty && $0.serverKey == n.serverKey } }
     private func uniqueName(_ base: String) -> String {
         var name = base, i = 2
-        while nodes.contains(where: { $0.allNames.contains(name) }) { name = "\(base)-\(i)"; i += 1 }
+        while nodes.contains(where: { $0.name == name }) { name = "\(base)-\(i)"; i += 1 }
         return name
     }
 
@@ -102,9 +105,7 @@ final class Monitor: ObservableObject {
         guard let i = nodes.firstIndex(where: { $0.id == id }) else { return nil }
         if name.isEmpty { return "名称不能为空" }
         if name == nodes[i].name { return nil }
-        // 别的线路用过的旧名也不行，否则历史记录会混在一起
-        if nodes.contains(where: { $0.id != id && $0.allNames.contains(name) }) { return "“\(name)” 已被其他线路使用或曾经使用过" }
-        nodes[i].oldNames = nodes[i].allNames.filter { $0 != name }
+        if nodes.contains(where: { $0.id != id && $0.name == name }) { return "“\(name)” 已被其他线路使用" }
         nodes[i].name = name
         save(); return nil
     }
@@ -127,7 +128,11 @@ final class Monitor: ObservableObject {
             }
             save()
             for id in added { set(id, true) }
+            let new = nodes.filter { added.contains($0.id) }
+            await restoreHistory(new)
             var t = ["导入 \(added.count) 条"]
+            let twins = new.filter { !duplicates(of: $0).isEmpty }.count
+            if twins > 0 { t.append("其中 \(twins) 条是重复节点，已标记") }
             if existed > 0 { t.append("跳过已有的 \(existed) 条") }
             if r.unsupported > 0 { t.append("\(r.unsupported) 条不是 VLESS，暂不支持") }
             if !failed.isEmpty { t.append("无法使用：" + failed.joined(separator: "、")) }
@@ -412,6 +417,15 @@ struct CurrentTag: View {
     }
 }
 
+/// 列表里还有地址和端口都相同的节点
+struct DuplicateTag: View {
+    var body: some View {
+        Text("重复").font(.caption.weight(.medium)).foregroundStyle(.white)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Capsule().fill(Color.orange)).help("列表里还有地址和端口都相同的节点")
+    }
+}
+
 struct NodeCard: View {
     @ObservedObject var m: Monitor
     let node: Node
@@ -424,11 +438,12 @@ struct NodeCard: View {
     }
     private func rename() { if let e = m.rename(node.id, to: newName) { m.notice = e } }
     var body: some View {
-        let i = m.nodes.firstIndex(of: node) ?? 0
+        let i = m.nodes.firstIndex(of: node) ?? 0, twins = m.duplicates(of: node)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(node.name).font(.headline).lineLimit(1)
                 if net.isCurrent(node) { CurrentTag() }
+                if !twins.isEmpty { DuplicateTag() }
                 icon("pencil", "重命名") { newName = node.name; renaming = true }
                 NodeStatus(m: m, node: node)
                 Spacer()
@@ -438,6 +453,10 @@ struct NodeCard: View {
                 icon("arrow.down", "下移", i == m.nodes.count - 1) { withAnimation { m.move(node.id, to: i + 1) } }
                 icon("trash", "删除节点") { confirm = true }
             }
+            if !twins.isEmpty {
+                Text("与“\(twins.map(\.name).joined(separator: "”“"))”地址和端口相同，是同一个节点，统计时合并。可以删掉多余的，历史记录会保留。")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             NodeMetrics(m: m, node: node)
         }
         .card()
@@ -445,7 +464,7 @@ struct NodeCard: View {
             TextField("名称", text: $newName).onSubmit(rename)
             Button("保存", action: rename)
             Button("取消", role: .cancel) {}
-        } message: { Text("历史记录和统计会跟随新名称。") }
+        } message: { Text("只改显示的名称，不影响历史记录和统计。") }
         .confirmationDialog("删除“\(node.name)”？已写入的日志会保留。", isPresented: $confirm) {
             Button("删除", role: .destructive) { m.remove(node.id) }
             Button("取消", role: .cancel) {}

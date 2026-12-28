@@ -44,7 +44,7 @@ struct StatsView: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // 切换时间段、或每轮测完后重新统计
-        .task(id: Query(range: range, from: from, to: Stats.dayString(to), run: m.nextRun, names: m.nodes.map(\.name))) {
+        .task(id: Query(range: range, from: from, to: Stats.dayString(to), run: m.nextRun, names: m.nodes.map { $0.name + "|" + $0.serverKey })) {
             let p = period, nodes = m.nodes
             let r = await Task.detached(priority: .userInitiated) { Result { try Stats.load(from: p.0, to: p.1, nodes: nodes) } }.value
             guard !Task.isCancelled else { return }

@@ -69,7 +69,7 @@ do {
     check("统计：单日与空区间", try Stats.load(from: day, to: day, dir: d).nodes.first?.tests == 1
         && Stats.load(from: day.addingTimeInterval(864000), to: day.addingTimeInterval(964000), dir: d).nodes.isEmpty)
     // 30 天 × 每分钟的耗时
-    try file(1, (0..<43200).map { _ in (1, "ok", 100, 50) })
+    try file(1, (0..<43200).map { ($0, "ok", 100, 50) })
     let t0 = Date(), n = try Stats.load(from: day.addingTimeInterval(86400), to: day.addingTimeInterval(86400), dir: d).nodes.first?.tests
     check("统计：4.3 万行", n == 43200, String(format: "%.2f 秒（未优化编译）", Date().timeIntervalSince(t0)))
 }
@@ -82,7 +82,7 @@ do {
     let day = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 10))!
     func at(_ min: Int) -> Date { day.addingTimeInterval(Double(min) * 60) }
     func row(_ min: Int, _ n: String, _ st: String, _ ms: Double? = nil) -> Sample {
-        var s = Sample(); s.time = at(min); s.node = n; s.server = "h:1"; s.status = st; s.delayMs = ms; if st == "fail" { s.error = "延迟：超时" }; return s
+        var s = Sample(); s.time = at(min); s.node = n; s.server = ["甲": "h:1", "乙": "h:2"][n] ?? "h:3"; s.status = st; s.delayMs = ms; if st == "fail" { s.error = "延迟：超时" }; return s
     }
     // 22 点起 10 轮：甲断第 0–3 轮，乙断第 2–4 轮（第 5 轮乙本机断网）；丙只在第 0 轮有结果
     var rows: [Sample] = [], b = 22 * 60
@@ -101,11 +101,11 @@ do {
     let up = try String(contentsOf: u, encoding: .utf8)
     check("升级表头：只换第一行，重复执行无影响", up == "\u{FEFF}" + Sample.header + "\n" + old)
     try (up + rows.dropFirst(10).map { $0.csv + "\n" }.joined()).write(to: u, atomically: true, encoding: .utf8)
-    let ns = [Node(name: "甲", link: "vless://\(UUID())@h:1"), Node(name: "乙", link: "vless://\(UUID())@h:1")]
+    let ns = [Node(name: "甲", link: "vless://\(UUID())@h:1"), Node(name: "乙", link: "vless://\(UUID())@h:2")]
     let r = try Stats.load(from: day, to: day, dir: d, nodes: ns, now: at(b + 1)), a = r.nodes[0], y = r.nodes[1]
     check("新旧两种行都读到", r.nodes.map(\.node) == ["甲", "乙", "丙"] && r.nodes.map(\.tests) == [11, 9, 1], "\(r.nodes.map(\.tests))")
     check("分时段断连", a.hours[22] == .init(tests: 11, down: 4) && y.hours[22] == .init(tests: 9, down: 3) && a.hours[21].rate == nil && a.hours.map(\.tests).reduce(0, +) == 11)
-    let p = r.pairs.first { Set([$0.a, $0.b]) == ["甲|h:1", "乙|h:1"] }
+    let p = r.pairs.first { Set([$0.a, $0.b]) == ["h:1", "h:2"] }
     check("同时断连：任一 5 轮，同时 2 轮", p?.either == 5 && p?.both == 2 && r.pairs.first?.id == p?.id, "\(String(describing: p))")
     check("同时断连：只有一轮共同结果", r.pairs.first { $0.id != p?.id }?.either == 1 && r.pairs.count == 2)
     check("中位数和 P95", a.medianDelay == 700 && a.p95Delay == 1000 && Stats.percentile([], 0.5) == nil && Stats.percentile((1...100).map(Double.init), 0.95) == 95 && Stats.percentile([7], 0.95) == 7)
@@ -113,6 +113,28 @@ do {
     check("覆盖率：停测后继续算到现在，已删除的线路不算", y.minutes == 10 && y.spanMinutes == 21 && r.nodes[2].coverage == 1, "\(y.minutes)/\(y.spanMinutes)")
     let past = try Stats.load(from: day, to: day, dir: d, nodes: ns, now: at(5 * 1440)).nodes[0]
     check("覆盖率：选过去的日期，算到那天结束", (120...121).contains(past.spanMinutes), "\(past.spanMinutes)")
+}
+
+// 节点只按地址和端口区分
+do {
+    let d = FileManager.default.temporaryDirectory.appendingPathComponent("pm-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: d) }
+    let day = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 10))!
+    var out = "\u{FEFF}" + Sample.header + "\n"
+    func add(_ min: Int, _ n: String, _ server: String, _ st: String, _ ms: Double? = nil) {
+        var s = Sample(); s.time = day.addingTimeInterval(Double(min) * 60); s.node = n; s.server = server; s.status = st; s.delayMs = ms; if st == "fail" { s.error = "延迟：超时" }; out += s.csv + "\n"
+    }
+    add(0, "旧名", "Host.com:443", "ok", 100); add(1, "新名", "host.com:443", "ok", 200)
+    add(1, "新名", "host.com:8443", "ok", 7)                                            // 名称相同、端口不同
+    for i in 2...4 { add(i, "新名", "host.com:443", "fail"); add(i, "重复", "host.com:443", i == 3 ? "ok" : "fail", i == 3 ? 300 : nil) }
+    try out.write(to: d.appendingPathComponent("proxy-2026-03-10.csv"), atomically: true, encoding: .utf8)
+    let ns = [Node(name: "现名", link: "vless://\(UUID())@HOST.com:443")]
+    let r = try Stats.load(from: day, to: day, dir: d, nodes: ns), a = r.nodes[0]
+    check("改名、换 ID、大小写不同，都是同一个节点", r.nodes.map(\.node) == ["现名", "新名"] && a.avgDelay == 200, "\(r.nodes.map(\.node))")
+    check("重复节点一轮只算一条，能连通的优先", a.tests == 5 && a.downTests == 2 && a.drops == 2, "\(a.tests) \(a.downTests) \(a.drops)")
+    let gone = try Stats.load(from: day, to: day, dir: d).nodes.first { $0.id == "host.com:443" }
+    check("已删除的节点显示最后一次的名称", gone?.node == "新名" || gone?.node == "重复", gone?.node ?? "")
 }
 
 if online {

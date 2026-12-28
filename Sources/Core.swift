@@ -10,11 +10,11 @@ struct Node: Codable, Identifiable, Equatable {
     var name: String
     var link: String
     var enabled = false
-    /// 用过的旧名字。日志按名字记录，靠它把改名前的历史接上
-    var oldNames: [String]?
 
     var server: String { (try? VlessLink(link)).map { "\($0.host):\($0.port)" } ?? "" }
-    var allNames: [String] { [name] + (oldNames ?? []) }
+    /// 节点的身份：只看地址和端口。改名、换用户 ID、删掉重新导入都还是同一个节点，日志和统计据此接续
+    var serverKey: String { Self.key(server) }
+    static func key(_ server: String) -> String { server.lowercased() }
 }
 
 struct VlessLink {
@@ -352,6 +352,8 @@ struct Sample: Identifiable {
 
     /// 1.10 及以前的表头。新字段只加在最后，旧日志照样能读
     static let oldHeader = "time,node,server,server_ip,status,local_ms,tcp_ms,first_ms,delay_ms,speed_mbps,bytes,download_sec,interface,error"
+    /// 同一节点在同一轮有多条结果时（列表里有重复节点）取哪条：能连通的优先
+    static func rank(_ status: String) -> Int { ["ok": 3, "partial": 2, "fail": 1][status] ?? 0 }
     static let header = oldHeader + ",isp,app_version,xray_version"
     /// 一行的字段数对不对；写了一半的行、表头以外的内容不算
     static func complete(_ fields: [String]) -> Bool { fields.count == 14 || fields.count == 17 }
@@ -481,8 +483,13 @@ enum Files {
     }
     /// 从日志取回每个节点最近 keep 次结果和最近 keepSpeed 次测速，用来在启动时恢复折线图。最多往前找 days 天
     static func recent(_ nodes: [Node], keep: Int, keepSpeed: Int, days: Int = 4) -> [UUID: (all: [Sample], speed: [Sample])] {
-        var out: [UUID: (all: [Sample], speed: [Sample])] = [:], ids: [String: UUID] = [:]
-        for n in nodes { out[n.id] = ([], []); for k in n.allNames { ids[k + "|" + n.server] = n.id } }
+        var out: [UUID: (all: [Sample], speed: [Sample])] = [:], ids: [String: [UUID]] = [:]
+        for n in nodes { out[n.id] = ([], []); ids[n.serverKey, default: []].append(n.id) }
+        // 从新到旧逐条加入；同一轮已有结果时只留较好的一条
+        func put(_ s: Sample, _ a: inout [Sample], _ keep: Int) {
+            if let l = a.last, l.time == s.time { if Sample.rank(s.status) > Sample.rank(l.status) { a[a.count - 1] = s } }
+            else if a.count < keep { a.append(s) }
+        }
         let first = "proxy-\(Stats.dayString(Stats.lastDays(days).0)).csv"
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: logs.path)) ?? [])
             .filter { $0.hasPrefix("proxy-") && $0.hasSuffix(".csv") && $0 >= first }.sorted(by: >)
@@ -491,13 +498,15 @@ enum Files {
             guard let d = try? Data(contentsOf: logs.appendingPathComponent(f)) else { continue }
             for line in String(decoding: d, as: UTF8.self).split(whereSeparator: \.isNewline).reversed() {
                 let c = Stats.fields(line)
-                guard Sample.complete(c), let id = ids[c[1] + "|" + c[2]], let t = Sample.iso.date(from: c[0]) else { continue }
+                guard Sample.complete(c), let same = ids[Node.key(c[2])], let t = Sample.iso.date(from: c[0]) else { continue }
                 var s = Sample(); s.time = t; s.node = c[1]; s.server = c[2]; s.ip = c[3]; s.status = c[4]
                 s.localMs = Double(c[5]); s.tcpMs = Double(c[6]); s.firstMs = Double(c[7]); s.delayMs = Double(c[8]); s.mbps = Double(c[9])
                 s.bytes = Int(c[10]) ?? 0; s.seconds = Double(c[11]); s.iface = c[12]; s.error = c[13]
                 if c.count == 17 { s.isp = c[14]; s.app = c[15]; s.xray = c[16] }
-                if out[id]!.all.count < keep { out[id]!.all.append(s) }
-                if out[id]!.speed.count < keepSpeed, s.tested { out[id]!.speed.append(s) }
+                for id in same {
+                    put(s, &out[id]!.all, keep)
+                    if s.tested { put(s, &out[id]!.speed, keepSpeed) }
+                }
             }
         }
         return out.mapValues { ($0.all.reversed(), $0.speed.reversed()) }

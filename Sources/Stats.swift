@@ -1,9 +1,10 @@
 import Foundation
 
-/// 一个节点在一段时间内的汇总
+/// 一个节点在一段时间内的汇总。节点只按地址和端口区分，与名称、用户 ID 无关
 struct NodeStats: Identifiable, Equatable, Sendable {
-    let node: String, server: String
-    var id: String { node + "|" + server }
+    fileprivate(set) var node: String    // 显示用的名称
+    let server: String
+    var id: String { Node.key(server) }
     var tests = 0            // 延迟测量次数（不含本机断网）
     var speedTests = 0       // 测速次数
     var drops = 0            // 断连次数：连续失败只算一次
@@ -57,63 +58,69 @@ enum Stats {
     }
 
     static func load(from: Date, to: Date, dir: URL = Files.logs, nodes: [Node] = [], now: Date = Date()) throws -> Report {
-        // 改过名的线路，旧名字下的记录并入现在的名字
-        var renamed: [String: String] = [:]
-        for n in nodes { for o in n.oldNames ?? [] { renamed[o + "|" + n.server] = n.name } }
+        // 列表里的节点显示现在的名称，重复的并列；已删除的显示日志里最后一次的名称
+        let names = Dictionary(grouping: nodes, by: \.serverKey).mapValues { $0.map(\.name).joined(separator: " / ") }
         let lo = "proxy-\(dayString(from)).csv", hi = "proxy-\(dayString(to)).csv"
         guard FileManager.default.fileExists(atPath: dir.path) else { return Report() }
         let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
             .filter { $0.hasPrefix("proxy-") && $0.hasSuffix(".csv") && $0.count == lo.count && $0 >= lo && $0 <= hi }.sorted()
         var all: [String: NodeStats] = [:]
         let iso = ISO8601DateFormatter()
-        // 同一轮各线路的记录时间相同且相邻，凑齐一轮再比较谁一起断
-        var pairs: [String: PairStats] = [:], roundTime = "", round: [String: Bool] = [:]
+        // 同一轮各线路的记录时间相同且相邻，凑齐一轮再统计：重复节点一轮只算一条，并比较谁一起断
+        var pairs: [String: PairStats] = [:], roundTime = "", round: [String: [String]] = [:]
         func flush() {
             defer { round = [:] }
-            guard round.count > 1 else { return }
-            let ids = round.keys.sorted()
+            let down = round.compactMapValues { count($0) }, ids = down.keys.sorted()
+            guard ids.count > 1 else { return }
             for i in ids.indices { for j in ids[(i + 1)...] {
                 var p = pairs[ids[i] + "\n" + j] ?? PairStats(a: ids[i], b: j)
-                if round[ids[i]]! || round[j]! { p.either += 1 }
-                if round[ids[i]]!, round[j]! { p.both += 1 }
+                if down[ids[i]]! || down[j]! { p.either += 1 }
+                if down[ids[i]]!, down[j]! { p.both += 1 }
                 pairs[p.id] = p
             } }
+        }
+        /// 计入一条记录，返回是否断连；不算到节点头上的返回 nil
+        func count(_ c: [String]) -> Bool? {
+            let key = Node.key(c[2])
+            var s = all.removeValue(forKey: key) ?? NodeStats(node: c[1], server: c[2])
+            defer { all[key] = s }
+            s.node = names[key] ?? c[1]
+            if s.first.isEmpty { s.first = c[0] }
+            if s.last.prefix(16) != c[0].prefix(16) { s.minutes += 1 }   // 精确到分钟
+            s.last = c[0]
+            // 本机断网、监控程序出错都不是节点的问题；也不打断或增加断连。
+            // 1.2 及以前把程序出错也记成 fail，特征是 error 里没有“延迟：”
+            if c[4] == "local_down" || c[4] == "app_error" || (c[4] == "fail" && !c[13].contains("延迟：")) { s.localDown += 1; return nil }
+            s.tests += 1
+            let hour = Int(c[0].dropFirst(11).prefix(2)).flatMap { (0..<24).contains($0) ? $0 : nil }
+            if let hour { s.hours[hour].tests += 1 }
+            let delay = Double(c[8]), speed = Double(c[9])
+            if let delay { s.delaySum += delay; s.delayCount += 1; s.delays.append(delay) }
+            if let speed { s.speedSum += speed; s.speedCount += 1 }
+            if speed != nil || c[13].contains("测速：") { s.speedTests += 1 }   // 没轮到测速时两者都没有
+            let down = c[4] == "fail" && delay == nil && speed == nil
+            if down {
+                if let hour { s.hours[hour].down += 1 }
+                let now = iso.date(from: c[0])
+                if let a = s.lastDown, let b = now, b.timeIntervalSince(a) <= gap {} else { s.drops += 1 }
+                s.lastDown = now; s.downTests += 1
+            } else { s.lastDown = nil }
+            return down
         }
         for f in files {
             let text = String(decoding: try Data(contentsOf: dir.appendingPathComponent(f)), as: UTF8.self)
             for line in text.split(whereSeparator: \.isNewline) {
                 let c = fields(line)
                 guard Sample.complete(c), let t = c[0].first, t.isNumber else { continue }   // 跳过表头和写了一半的行
-                let name = renamed[c[1] + "|" + c[2]] ?? c[1], key = name + "|" + c[2]
-                var s = all[key] ?? NodeStats(node: name, server: c[2])
                 if c[0] != roundTime { flush(); roundTime = c[0] }
-                if s.first.isEmpty { s.first = c[0] }
-                if s.last.prefix(16) != c[0].prefix(16) { s.minutes += 1 }   // 精确到分钟
-                s.last = c[0]
-                // 本机断网、监控程序出错都不是节点的问题；也不打断或增加断连。
-                // 1.2 及以前把程序出错也记成 fail，特征是 error 里没有“延迟：”
-                if c[4] == "local_down" || c[4] == "app_error" || (c[4] == "fail" && !c[13].contains("延迟：")) { s.localDown += 1; all[key] = s; continue }
-                s.tests += 1
-                let hour = Int(c[0].dropFirst(11).prefix(2)).flatMap { (0..<24).contains($0) ? $0 : nil }
-                if let hour { s.hours[hour].tests += 1 }
-                let delay = Double(c[8]), speed = Double(c[9])
-                if let delay { s.delaySum += delay; s.delayCount += 1; s.delays.append(delay) }
-                if let speed { s.speedSum += speed; s.speedCount += 1 }
-                if speed != nil || c[13].contains("测速：") { s.speedTests += 1 }   // 没轮到测速时两者都没有
-                let down = c[4] == "fail" && delay == nil && speed == nil
-                round[key] = down
-                if down {
-                    if let hour { s.hours[hour].down += 1 }
-                    let now = iso.date(from: c[0])
-                    if let a = s.lastDown, let b = now, b.timeIntervalSince(a) <= gap {} else { s.drops += 1 }
-                    s.lastDown = now; s.downTests += 1
-                } else { s.lastDown = nil }
-                all[key] = s
+                let key = Node.key(c[2])
+                if let old = round[key], Sample.rank(old[4]) >= Sample.rank(c[4]) { continue }
+                round[key] = c
             }
         }
         flush()
         // 覆盖率的终点：还在列表里的线路算到现在（或所选末日结束），已删除的算到最后一条记录
-        let kept = Set(nodes.map { $0.name + "|" + $0.server })
+        let kept = Set(nodes.map(\.serverKey))
         let end = min(now, Calendar.current.startOfDay(for: Calendar.current.date(byAdding: .day, value: 1, to: to)!))
         for (k, s) in all {
             guard let a = iso.date(from: s.first), let b = iso.date(from: s.last) else { continue }
@@ -122,7 +129,7 @@ enum Stats {
             all[k]!.spanMinutes = Int(stop.timeIntervalSince1970 / 60) - Int(a.timeIntervalSince1970 / 60) + 1
         }
         // 与监控页顺序一致，已删除的线路排在后面
-        let order = Dictionary(nodes.enumerated().map { ($1.name + "|" + $1.server, $0) }, uniquingKeysWith: { a, _ in a })
+        let order = Dictionary(nodes.enumerated().map { ($1.serverKey, $0) }, uniquingKeysWith: { a, _ in a })
         return Report(nodes: all.values.sorted { (order[$0.id] ?? .max, $0.id) < (order[$1.id] ?? .max, $1.id) },
                       pairs: pairs.values.filter { $0.either > 0 }.sorted { ($1.both, $1.rate, $0.id) < ($0.both, $0.rate, $1.id) })
     }
