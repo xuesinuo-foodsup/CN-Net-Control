@@ -197,26 +197,27 @@ enum MenuBar {
     static func defaultOn(_ key: String) -> Bool { ![lights[0].key, lights[2].key, lights[3].key, lights[4].key].contains(key) }
 
     /// 一项：上面是数值或圆点，下面是单位
-    struct Item: Equatable { var top = ""; var light: Light?; var unit: String }
+    struct Item: Equatable { var top = ""; var light: Light?; var unit: String; var highlight = false }
 
     /// status 为 nil 表示没有监控中的线路或还没有结果
-    static func items(status: String?, delay: Double?, mbps: Double?, lights: [(name: String, light: Light)], isp: String, showDelay: Bool, showSpeed: Bool, showISP: Bool) -> [Item] {
+    static func items(status: String?, delay: Double?, mbps: Double?, lights: [(name: String, light: Light)], isp: String, showDelay: Bool, showSpeed: Bool, showISP: Bool, update: Bool = false) -> [Item] {
         var p: [Item] = []
         if showDelay { p.append(Item(top: status == "fail" ? "断连" : status == "local_down" ? "断网" : delay.map { String(format: "%.0f", $0) } ?? "–", unit: "ms")) }
         if showSpeed { p.append(Item(top: mbps.map { String(format: $0 < 10 ? "%.1f" : "%.0f", $0) } ?? "–", unit: "Mbps")) }
         p += lights.map { Item(light: $0.light, unit: $0.name) }
         // 国外运营商的名字可能很长，状态栏放不下
         if showISP { p.append(Item(top: isp.isEmpty ? "–" : isp.count > 8 ? isp.prefix(7) + "…" : isp, unit: "运营商")) }
+        if update { p.append(Item(top: "NEW", unit: "新版本", highlight: true)) }
         return p
     }
 
     /// 状态栏的文字不能分两行，所以画成图片。颜色在绘制时才取，会跟随状态栏深浅
     static func image(_ items: [Item]) -> NSImage {
-        func text(_ s: String, _ size: CGFloat, _ w: NSFont.Weight) -> NSAttributedString {
-            NSAttributedString(string: s, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: w), .foregroundColor: NSColor.labelColor])
+        func text(_ s: String, _ size: CGFloat, _ w: NSFont.Weight, _ c: NSColor = .labelColor) -> NSAttributedString {
+            NSAttributedString(string: s, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: w), .foregroundColor: c])
         }
         let cells = items.map { i in
-            let t = text(i.top, 11, .medium), u = text(i.unit, 8, .medium)
+            let t = text(i.top, 11, i.highlight ? .bold : .medium, i.highlight ? .systemOrange : .labelColor), u = text(i.unit, 8, .medium)
             // 至少留三位数的宽度，数字变化时状态栏不会左右抖动
             return (i, t, u, ceil(max(t.size().width, u.size().width, i.light == nil ? text("000", 11, .medium).size().width : 0)))
         }
@@ -262,8 +263,9 @@ extension Light {
         let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength); item = i
         let menu = NSMenu(); menu.delegate = self; i.menu = menu
         // 通知在值改变之前发出，合并后稍等再取
-        Publishers.Merge3(Monitor.shared.objectWillChange.map { _ in }, NetStatus.shared.objectWillChange.map { _ in },
-                          NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in })
+        Publishers.Merge4(Monitor.shared.objectWillChange.map { _ in }, NetStatus.shared.objectWillChange.map { _ in },
+                          NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in },
+                          Updater.shared.objectWillChange.map { _ in })
             .debounce(for: .milliseconds(50), scheduler: RunLoop.main)
             .sink { [weak self] in MainActor.assumeIsolated { self?.update() } }.store(in: &subs)
         update()
@@ -275,7 +277,7 @@ extension Light {
         let n = m.shownNode(net.v2rayN?.currentKey), last = n.flatMap { m.latest($0.id) }
         let t = MenuBar.items(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps },
                               lights: zip(MenuBar.lights, Check.all(m, net, n)).filter { on($0.0.key) }.map { ($0.0.name, $0.1.check.light) }, isp: net.info.isp,
-                              showDelay: on(MenuBar.delayKey), showSpeed: on(MenuBar.speedKey), showISP: on(MenuBar.ispKey))
+                              showDelay: on(MenuBar.delayKey), showSpeed: on(MenuBar.speedKey), showISP: on(MenuBar.ispKey), update: Updater.shared.latest != nil)
         guard t != shown else { return }
         shown = t
         // 全都不显示时留一个图标，否则状态栏里就找不到它了
@@ -286,6 +288,9 @@ extension Light {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         func add(_ t: String, _ a: Selector) { menu.addItem(withTitle: t, action: a, keyEquivalent: "").target = self }
+        if let v = Updater.shared.latest {
+            add("下载新版 \(v)", #selector(download)); menu.addItem(.separator())
+        }
         add((Windows.shared.isShown(.float) ? "隐藏" : "显示") + "悬浮窗", #selector(float))
         add((Windows.shared.isShown(.main) ? "隐藏" : "显示") + "主窗口", #selector(main))
         menu.addItem(.separator())
@@ -293,5 +298,6 @@ extension Light {
     }
     @objc private func main() { Windows.shared.toggle(.main) }
     @objc private func float() { Windows.shared.toggle(.float) }
+    @objc private func download() { Updater.shared.download() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

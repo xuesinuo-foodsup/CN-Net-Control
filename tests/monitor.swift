@@ -80,6 +80,12 @@ import Foundation
             await click(44); check("点返回，切到主窗口", up() == [true, false])
             await pick(1); check("菜单隐藏主窗口", up() == [false, false] && titles()[1] == "显示主窗口")
             await pick(0); await pick(0); check("菜单隐藏悬浮窗", up() == [false, false])
+            Updater.shared.latest = "9.9"; check("有新版时菜单第一项是下载", titles() == ["下载新版 9.9", "显示悬浮窗", "显示主窗口", "退出"])
+            f.show(.float); await wait(0.5); let tall = p.frame
+            Updater.shared.latest = nil; await wait(0.5); let short = p.frame
+            Updater.shared.latest = "9.9"; await wait(0.5)
+            check("悬浮窗横幅出现时变高、收起时还原，顶边不动", tall.height > short.height + 15 && p.frame == tall && abs(tall.maxY - short.maxY) < 1, "\(tall) \(short)")
+            Updater.shared.latest = nil; await wait(0.3); f.closePanel(); check("没有新版时菜单照旧", titles() == ["显示悬浮窗", "显示主窗口", "退出"])
             f.openAtLogin(); check("隐藏后重启仍只留状态栏", up() == [false, false])
             Files.store.removePersistentDomain(forName: "local.proxymonitor.test")
             Monitor.shared.shutdown()
@@ -166,6 +172,9 @@ import Foundation
             let n = NetInfo.load(tun: V2rayN.settings()?.tun ?? false), aaaa = Net.resolve("ipv6.ddnspod.com", iface: n.iface, v6: true)
             check("本机网络信息", !n.v4Local.isEmpty && !n.v4Public.isEmpty && n.mac.count == 17 && n.hardwareMac.count == 17, "\(n.kind) IPv6=\(n.ipv6)")
             check("查到运营商", !n.isp.isEmpty, "\(n.isp) 泄露实测=\(n.leak)")
+            let up2 = await Updater.resolve(Updater.page("XTLS/Xray-core"))
+            check("能从 GitHub 查到最新版本", up2.flatMap(Updater.version) != nil, up2?.lastPathComponent ?? "没连上")
+            let mine = await Updater.resolve(Updater.page()); print("    本仓库：", mine?.path ?? "没连上")
             check("AAAA 查询", aaaa.map { NetInfo.parseIP($0, v6: true) != nil } ?? false, aaaa ?? "")
         case "v2rayn":
             // 本机真实的 v2rayN 数据
@@ -245,6 +254,11 @@ import Foundation
             check("悬停提示文字", lb(917.4, "ok") == "12:05  917 ms" && lb(35.25, "ok", "Mbps", 86400).hasPrefix("03-09 12:05  35.") && lb(nil, "fail") == "12:05  断连" && lb(nil, "local_down") == "12:05  本机断网" && lb(nil, "partial") == "12:05  没测到")
             let dots = [Spark.Point(slot: 0, value: 1), .init(slot: 120, value: 2), .init(slot: 239, value: 3)]
             check("悬停取最近的点", [-5, 1, 90, 150, 241, 300].map { Spark.nearest(dots, x: $0, width: 241)?.slot } == [0, 0, 120, 120, 239, 239] && Spark.nearest([], x: 1, width: 10) == nil)
+            func ver(_ s: String) -> String? { Updater.version(URL(string: "https://github.com/a/b/releases" + s)!) }
+            check("从跳转地址取版本号", ver("/tag/v1.26") == "1.26" && ver("/tag/2.0.1") == "2.0.1" && ver("") == nil && ver("/latest") == nil && ver("/tag/nightly") == nil)
+            check("版本比较", Updater.isNewer("1.10", than: "1.9") && Updater.isNewer("2", than: "1.99") && Updater.isNewer("1.26.1", than: "1.26") && !Updater.isNewer("1.26", than: "1.26.0") && !Updater.isNewer("1.25", than: "1.26") && !Updater.isNewer("1.26", than: ""))
+            let nw = MenuBar.items(status: nil, delay: nil, mbps: nil, lights: [], isp: "", showDelay: false, showSpeed: false, showISP: false, update: true)
+            check("状态栏 NEW，其他项全关也显示", nw.map(\.top) == ["NEW"] && nw[0].highlight)
             let cl = Clarity.allCases
             check("透明度五档，默认同以前，越往后越透", cl.count == 5 && Clarity.standard.blur == 0.7 && zip(cl, cl.dropFirst()).allSatisfy { $0.blur >= $1.blur } && cl.map(\.name).first == "不透明" && Clarity(stored: 0) == .medium && Clarity(stored: 5) == .highest)
             // v2rayN 刚打开：设置里 TUN 开着，但虚拟网卡还没建立（用一个本机不会有的网段模拟）

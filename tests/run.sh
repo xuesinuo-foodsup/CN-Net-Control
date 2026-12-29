@@ -14,7 +14,7 @@ fi
 [ $MODE = offline ] || cp "${XRAY:-$HOME/Library/Application Support/v2rayN/bin/xray/xray}" "$W/testcore"
 sed -e 's/^@main$//' -e 's/private func tick/func tick/' Sources/App.swift > "$W/App.swift"
 swiftc -swift-version 5 Sources/Core.swift Sources/Stats.swift tests/main.swift -o "$W/unit" & A=$!
-swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 Sources/Core.swift Sources/Stats.swift Sources/StatsView.swift Sources/NetInfo.swift Sources/V2rayN.swift Sources/HomeView.swift Sources/LoginItem.swift Sources/Notify.swift Sources/Windows.swift "$W/App.swift" tests/monitor.swift -o "$W/mon" & B=$!
+swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 Sources/Core.swift Sources/Stats.swift Sources/StatsView.swift Sources/NetInfo.swift Sources/V2rayN.swift Sources/HomeView.swift Sources/LoginItem.swift Sources/Notify.swift Sources/Windows.swift Sources/Update.swift "$W/App.swift" tests/monitor.swift -o "$W/mon" & B=$!
 wait $A && wait $B || { echo "编译失败"; exit 1; }
 run() {
   local src="$SRC"; case " $OFF " in *" $1 "*) src=tests/nodes.json;; esac

@@ -625,7 +625,8 @@ struct ContentView: View {
     // 启动时从首页开始；-page 启动参数只用于测试
     @State private var page = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["page"] as? String ?? "home"
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            UpdateBanner(compact: false)
             switch page {
             case "monitor": MonitorView(m: m)
             case "stats": StatsView(m: m)
@@ -650,6 +651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             StatusBar.shared.start()
             if login { Windows.shared.openAtLogin() } else { Windows.shared.open() }
             LoginItem.shared.enableOnce(); Notifier.shared.start()
+            if !Files.testing { Updater.shared.start() }
         }
     }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
