@@ -2,40 +2,35 @@ import AppKit
 import SwiftUI
 
 /// 管理主窗口和悬浮窗：同一时间只显示一个，并记住上次用的是哪个
-@MainActor final class Windows: NSObject, NSWindowDelegate {
+@MainActor final class Windows {
     static let shared = Windows()
     enum Style: String { case main, float }
     private(set) var panel: NSPanel?, window: NSWindow?
     private let store = Files.store
 
-    /// 上次用的样式。关闭窗口和退出程序都不改变它
+    /// 上次用的样式。关闭窗口、退出程序、开机自启都不改变它
     private(set) var style: Style {
         get { store.string(forKey: "windowStyle").flatMap(Style.init) ?? .main }
         set { store.set(newValue.rawValue, forKey: "windowStyle") }
     }
-    /// 退出时是否有窗口开着，只用来决定开机自启后要不要显示
-    private var wasOpen: Bool {
-        get { store.object(forKey: "windowOpen") as? Bool ?? true }
-        set { store.set(newValue, forKey: "windowOpen") }
-    }
 
     /// 打开上次的样式。启动程序、点程序坞、点通知都走这里
     func open() { show(style) }
-    /// 开机自启：恢复关机前的样子，当时没开窗口就只留状态栏
-    func openAtLogin() { if wasOpen { open() } }
+    /// 开机自启：固定打开悬浮窗。不是用户选的，所以不记住，之后点程序坞仍打开上次用的那个
+    func openAtLogin() { display(.float) }
 
-    func show(_ s: Style) {
+    func show(_ s: Style) { display(s); style = s }
+    private func display(_ s: Style) {
         switch s {
         case .float:
             let p = panel ?? makePanel(); panel = p
             p.orderFrontRegardless(); window?.close()
         case .main:
             let w = window ?? makeWindow(); window = w
-            hidePanel()
+            closePanel()
             if w.isMiniaturized { w.deminiaturize(nil) }
             NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil)
         }
-        style = s; wasOpen = true
     }
     /// 最小化到程序坞的主窗口算没有显示
     func isShown(_ s: Style) -> Bool {
@@ -46,11 +41,7 @@ import SwiftUI
         if !isShown(s) { return show(s) }
         switch s { case .main: window?.close(); case .float: closePanel() }
     }
-    func closePanel() { hidePanel(); wasOpen = false }
-    private func hidePanel() { if let p = panel, p.isVisible { savePosition(); p.orderOut(nil) } }
-    /// 退出时系统也会关窗口，那不算用户关的
-    var quitting = false
-    func windowWillClose(_ n: Notification) { if !quitting { wasOpen = false } }
+    func closePanel() { if let p = panel, p.isVisible { savePosition(); p.orderOut(nil) } }
 
     func savePosition() {
         guard let f = panel?.frame else { return }
@@ -63,7 +54,7 @@ import SwiftUI
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.contentViewController = c
         w.title = "CN Net Control"; w.toolbarStyle = .unified
-        w.isReleasedWhenClosed = false; w.isRestorable = false; w.delegate = self
+        w.isReleasedWhenClosed = false; w.isRestorable = false
         w.setContentSize(NSSize(width: 860, height: 720)); w.center()
         if !Files.testing { w.setFrameAutosaveName("main") }   // 自动保存只能写进正式设置
         return w

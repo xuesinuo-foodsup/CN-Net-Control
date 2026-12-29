@@ -49,9 +49,10 @@ import Foundation
             f.show(.float); await wait(0.8); check("打开悬浮窗，主窗口关闭", up() == [false, true])
             f.show(.main); await wait(0.4); check("打开主窗口，悬浮窗关闭", up() == [true, false])
             f.window!.performClose(nil); await wait(0.3); check("关掉主窗口后都不显示", up() == [false, false])
-            f.openAtLogin(); check("关机前没开窗口，开机只留状态栏", up() == [false, false])
-            f.open(); await wait(0.3); check("再打开仍是主窗口", up() == [true, false])
-            f.show(.float); f.openAtLogin(); await wait(0.8); check("关机前是悬浮窗，开机仍是悬浮窗", up() == [false, true])
+            f.openAtLogin(); await wait(0.8); check("上次是主窗口，开机自启打开悬浮窗", up() == [false, true] && f.style == .main)
+            f.closePanel(); f.open(); await wait(0.3); check("再打开仍是主窗口", up() == [true, false])
+            f.openAtLogin(); f.open(); await wait(0.4); check("自启后再打开，仍是上次用的主窗口", up() == [true, false])
+            f.show(.float); f.closePanel(); f.openAtLogin(); await wait(0.8); check("上次隐藏了悬浮窗，开机自启也打开", up() == [false, true] && f.style == .float)
             let p = f.panel!, top = p.frame.maxY
             check("浮在最上层、跨桌面、可进全屏", p.level.rawValue > NSWindow.Level.floating.rawValue && p.isVisible && p.collectionBehavior.isSuperset(of: [.canJoinAllSpaces, .fullScreenAuxiliary]))
             check("不抢焦点、窗口透明", p.styleMask.contains(.nonactivatingPanel) && !p.canBecomeMain && !p.isOpaque && !p.hidesOnDeactivate)
@@ -86,7 +87,6 @@ import Foundation
             Updater.shared.latest = "9.9"; await wait(0.5)
             check("悬浮窗横幅出现时变高、收起时还原，顶边不动", tall.height > short.height + 15 && p.frame == tall && abs(tall.maxY - short.maxY) < 1, "\(tall) \(short)")
             Updater.shared.latest = nil; await wait(0.3); f.closePanel(); check("没有新版时菜单照旧", titles() == ["显示悬浮窗", "显示主窗口", "检查更新", "退出"])
-            f.openAtLogin(); check("隐藏后重启仍只留状态栏", up() == [false, false])
             Files.store.removePersistentDomain(forName: "local.proxymonitor.test")
             Monitor.shared.shutdown()
         case "alert":
