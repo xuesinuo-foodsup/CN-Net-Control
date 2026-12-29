@@ -137,6 +137,24 @@ do {
     check("已删除的节点显示最后一次的名称", gone?.node == "新名" || gone?.node == "重复", gone?.node ?? "")
 }
 
+// 过去 7 天的分布
+do {
+    let d = FileManager.default.temporaryDirectory.appendingPathComponent("pm-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: d) }
+    let today = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 9))!
+    // 每天 22:03 一条：前 8 天到今天
+    for ago in 0...8 {
+        let t = Calendar.current.date(bySettingHour: 22, minute: 3, second: 0, of: Calendar.current.date(byAdding: .day, value: -ago, to: today)!)!
+        var s = Sample(); s.time = t; s.node = "甲"; s.server = "H.com:1"
+        switch ago { case 1, 2, 3: s.status = "fail"; s.error = "延迟：超时"; case 4: s.delayMs = 250; case 5: s.status = "partial"; s.error = "延迟：超时，备用目标正常"; case 6: s.status = "local_down"; default: s.delayMs = 90 }
+        try ("\u{FEFF}" + Sample.header + "\n" + s.csv + "\n").write(to: d.appendingPathComponent("proxy-\(Stats.dayString(t)).csv"), atomically: true, encoding: .utf8)
+    }
+    let r = Stats.risks([Node(name: "x", link: "vless://\(UUID())@h.com:1"), Node(name: "y", link: "vless://\(UUID())@h.com:2")], now: today, dir: d)
+    check("近 7 天分布：不含今天和第 8 天，本机断网不算", r["h.com:1"]?[132] == RiskBin(tests: 6, down: 3, slow: 2), "\(String(describing: r["h.com:1"]?[132]))")
+    check("近 7 天分布：其他时段和没有记录的节点为空", r["h.com:1"]?.filter { $0.tests > 0 }.count == 1 && r["h.com:2"] == RiskBin.empty && RiskBin.at(today) == 54)
+}
+
 if online {
     let ns = try JSONDecoder().decode([Node].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
     let iface = Net.primaryInterface()!

@@ -60,7 +60,7 @@ import Foundation
             check("默认完整显示在屏幕内", NSScreen.screens.contains { $0.frame.contains(p.frame) })
             func trackers(_ v: NSView) -> [HoverX.Tracker] { (v as? HoverX.Tracker).map { [$0] } ?? v.subviews.flatMap(trackers) }
             let tr = trackers(p.contentView!)
-            check("悬停在后台也响应，且不挡拖动", tr.count == 2 && tr.allSatisfy { t in t.hitTest(.zero) == nil && t.bounds.width > 20 && t.trackingAreas.contains { $0.options.isSuperset(of: [.activeAlways, .mouseMoved]) } }, "\(tr.map(\.bounds.size))")
+            check("悬停在后台也响应，且不挡拖动", tr.count == 1 && tr.allSatisfy { t in t.hitTest(.zero) == nil && t.bounds.width == FloatingView.width - 20 && t.trackingAreas.contains { $0.options.isSuperset(of: [.activeAlways, .mouseMoved]) } }, "\(tr.map(\.bounds.size))")
             // 向窗口自身发送模拟点击，不动用户的鼠标
             func click(_ x: CGFloat) async {
                 let at = NSPoint(x: p.frame.width - x, y: p.frame.height - 16)
@@ -135,22 +135,22 @@ import Foundation
             check("改回原名", m.rename(a.id, to: a.name) == nil && st().first { $0.node == a.name }?.tests == 3)
             m.shutdown()
         case "restore":
-            // 前一天 160 条、当天 140 条旧记录，每 30 条带一次测速；最后一条在 1 小时前
+            // 每 5 分钟一条，共 300 条（25 小时），每 6 条带一次测速；最后一条在 1 小时前
             Files.prepare()
             let ns = try! Files.loadNodes(), l = try! VlessLink(ns[0].link)
             let end = Date().addingTimeInterval(-3600)
             for i in 0..<300 {
-                var s = Sample(); s.time = end.addingTimeInterval(Double(i - 299) * 60 - (i < 160 ? 86400 : 0)); s.node = ns[0].name; s.server = "\(l.host):\(l.port)"
-                s.delayMs = Double(i); if i % 30 == 0 { s.mbps = Double(i) }; if i == 285 { s.status = "fail"; s.delayMs = nil; s.error = "延迟：超时" }
+                var s = Sample(); s.time = end.addingTimeInterval(Double(i - 299) * 300); s.node = ns[0].name; s.server = "\(l.host):\(l.port)"
+                s.delayMs = Double(i); if i % 6 == 0 { s.mbps = Double(i) }; if i == 285 { s.status = "fail"; s.delayMs = nil; s.error = "延迟：超时" }
                 try! Files.append(s)
             }
             let m = Monitor(), id = ns[0].id; m.nextRun = nil; await wait(1.5)
             let h = m.history[id] ?? [], sp = m.speeds[id] ?? []
-            check("重启后恢复最近 240 次，顺序正确，跨天", h.count == 240 && h.first?.delayMs == 60 && h.last?.delayMs == 299 && zip(h, h.dropFirst()).allSatisfy { $0.time < $1.time })
-            check("失败的那次仍是断点", h[225].status == "fail" && h[225].delayMs == nil)
-            check("恢复测速记录", sp.map(\.mbps) == stride(from: 60.0, to: 300, by: 30).map { $0 })
-            let sl = Spark.points(h, \.mbps, where: \.tested), dl = Spark.points(h, \.delayMs)
-            check("两张图时间对齐，测速点数为 1/30", sl.map(\.slot) == Array(stride(from: 0, to: 240, by: 30)) && dl.count == 240 && sl.allSatisfy { q in h[q.slot].mbps == q.value })
+            check("重启后恢复最近 24 小时，顺序正确，跨天", (276...277).contains(h.count) && h.last?.delayMs == 299 && zip(h, h.dropFirst()).allSatisfy { $0.time < $1.time }, "\(h.count)")
+            check("失败的那次仍是断点", h[h.count - 15].status == "fail" && h[h.count - 15].delayMs == nil)
+            check("恢复测速记录", sp.map(\.mbps) == stride(from: 24.0, to: 300, by: 6).map { $0 })
+            let ax = Spark.Axis.last24h(), sl = Spark.points(h, \.mbps, in: ax, where: \.tested), dl = Spark.points(h, \.delayMs, in: ax)
+            check("两张图按同一时间轴定位", sl.count == sp.count && sl.allSatisfy { q in dl.contains { $0.time == q.time } } && abs(ax.x(h.last!.time, 1442) - 1381) < 2)
             func at(_ ago: Double, _ ms: Double) -> Sample { var s = Sample(); s.time = Date().addingTimeInterval(-ago); s.delayMs = ms; return s }
             let keepH = m.history[id]
             m.history[id] = [at(310, 900), at(290, 300), at(10, 90)]; check("延迟灯只看 5 分钟内", m.recent(id).map(\.delayMs) == [300, 90] && Check.delay(recent: m.recent(id)).light == .yellow)
@@ -158,7 +158,7 @@ import Foundation
             m.history[id] = keepH
             check("1 小时前的结果不当成现状", m.latest(id) == nil && m.linesCheck.light == .none)
             await round(m); let h2 = m.history[id] ?? []
-            check("新结果接在旧数据后面", h2.count == 240 && h2[238].delayMs == 299 && m.latest(id) != nil)
+            check("新结果接在旧数据后面", h2.count >= h.count && h2[h2.count - 2].delayMs == 299 && m.latest(id) != nil && h2.first!.time > Date().addingTimeInterval(-86400))
             m.shutdown()
         case "home":
             let m = Monitor(); m.nodes.append(Node(name: "bad", link: "vless://11111111-2222-3333-4444-555555555555@127.0.0.1:1?type=tcp", enabled: true))
@@ -188,7 +188,13 @@ import Foundation
             check("没有改动 v2rayN 的数据", try! Data(contentsOf: V2rayN.dir.appendingPathComponent("guiNDB.db")) == before)
             m.shutdown()
         case "logic":         // 纯逻辑，不联网、不需要 Xray 和 v2rayN
-            check("数据不足时靠右对齐", Spark.points([Sample(), Sample()], \.delayMs).map(\.slot) == [238, 239])
+            let day0 = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 10))!
+            func at0(_ min: Double) -> Date { day0.addingTimeInterval(min * 60) }
+            let td = Spark.Axis.today(at0(600)), roll = Spark.Axis.last24h(at0(600))
+            check("今天的横轴是 0 到 24 点，6 点在四分之一处", td.start == day0 && td.span == 86400 && td.x(at0(360), 402) == 101 && td.time(101, 402) == at0(360) && td.time(9999, 402) == at0(1440))
+            check("主窗口的横轴是最近 24 小时，只取范围内的", roll.end == at0(600) && Spark.points([at0(-900), at0(-800), at0(600)].map { var s = Sample(); s.time = $0; return s }, \.delayMs, in: roll).count == 2)
+            check("竖线合并后不重叠", Spark.bars([10, 10.5, 11, 50]).map { [$0.x, $0.width] } == [[9.25, 2.5], [49.25, 1.5]])
+            check("从下一个整分钟开始", Monitor.nextMinute(at0(1).addingTimeInterval(12.3)) == at0(2) && Monitor.nextMinute(at0(1)) == at0(2))
             typealias L = Light
             let rule: [([L], L)] = [([.green, .green, .green], .green), ([.green, .yellow, .green], .yellow), ([.green, .yellow, .yellow], .yellow), ([.yellow, .yellow, .yellow], .yellow),
                                     ([.red, .green, .green], .red), ([.yellow, .yellow, .red], .red), ([.none, .yellow, .none], .yellow), ([.none, .green, .none], .green)]
@@ -247,13 +253,17 @@ import Foundation
             func tn(_ run: Bool, _ on: Bool?) -> Light { Check.tun(running: run, on.map { V2rayN.Settings(tun: $0) }).light }
             check("Tun 灯：没运行、没开都为红，开了为绿", tn(false, true) == .red && tn(false, nil) == .red && tn(true, false) == .red && tn(true, true) == .green && tn(true, nil) == .none)
             check("延迟图纵轴：200 在正中，800 及以上在顶端", [0, 100, 200, 500, 800, 5000].map(Spark.delayHeight) == [0, 0.25, 0.5, 0.75, 1, 1])
-            let marks = Spark.points(["ok", "fail", "local_down", "partial"].map { var s = Sample(); s.status = $0; if $0 == "ok" { s.delayMs = 90 }; return s }, \.delayMs)
+            let marks = Spark.points(["ok", "fail", "local_down", "partial"].map { var s = Sample(); s.status = $0; if $0 == "ok" { s.delayMs = 90 }; return s }, \.delayMs, in: .last24h(Date().addingTimeInterval(60)))
             check("折线图：只有本机断网标为灰线", marks.map(\.localDown) == [false, false, true, false] && marks.map { $0.value == nil } == [false, true, true, true])
             let noon = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 12, minute: 5))!
-            func lb(_ v: Double?, _ st: String, _ unit: String = "ms", _ ago: Double = 0) -> String { Spark.label(.init(slot: 0, value: v, time: noon.addingTimeInterval(-ago), status: st), unit: unit, now: noon) }
+            func lb(_ v: Double?, _ st: String, _ unit: String = "ms", _ ago: Double = 0) -> String { Spark.label(.init(time: noon.addingTimeInterval(-ago), value: v, status: st), unit: unit, now: noon) }
             check("悬停提示文字", lb(917.4, "ok") == "12:05  917 ms" && lb(35.25, "ok", "Mbps", 86400).hasPrefix("03-09 12:05  35.") && lb(nil, "fail") == "12:05  断连" && lb(nil, "local_down") == "12:05  本机断网" && lb(nil, "partial") == "12:05  没测到")
-            let dots = [Spark.Point(slot: 0, value: 1), .init(slot: 120, value: 2), .init(slot: 239, value: 3)]
-            check("悬停取最近的点", [-5, 1, 90, 150, 241, 300].map { Spark.nearest(dots, x: $0, width: 241)?.slot } == [0, 0, 120, 120, 239, 239] && Spark.nearest([], x: 1, width: 10) == nil)
+            let dots = [0.0, 1, 30].map { Spark.Point(time: noon.addingTimeInterval($0 * 60), value: $0) }
+            func near(_ min: Double) -> Double? { Spark.nearest(dots, noon.addingTimeInterval(min * 60), within: 150)?.value }
+            check("悬停取最近的点，太远算没有记录", near(-1) == 0 && near(0.8) == 1 && near(3) == 1 && near(10) == nil && near(31) == 30)
+            var rk = RiskBin.empty; rk[72] = RiskBin(tests: 20, down: 9, slow: 1); rk[132] = RiskBin(tests: 10)
+            func tip(_ min: Double) -> String { Spark.tip(dots, at: noon.addingTimeInterval(min * 60), gap: 150, unit: "ms", risk: rk, now: noon.addingTimeInterval(1800)) }
+            check("今天的图：过去带上近 7 天，将来只有近 7 天", tip(0) == "12:05  0 ms  近 7 天：断连 45%，高延迟 5%" && tip(10) == "12:15  没有记录  近 7 天：没有数据" && tip(600) == "22:05  近 7 天：正常", tip(600))
             func ver(_ s: String) -> String? { Updater.version(URL(string: "https://github.com/a/b/releases" + s)!) }
             check("从跳转地址取版本号", ver("/tag/v1.26") == "1.26" && ver("/tag/2.0.1") == "2.0.1" && ver("") == nil && ver("/latest") == nil && ver("/tag/nightly") == nil)
             check("版本比较", Updater.isNewer("1.10", than: "1.9") && Updater.isNewer("2", than: "1.99") && Updater.isNewer("1.26.1", than: "1.26") && !Updater.isNewer("1.26", than: "1.26.0") && !Updater.isNewer("1.25", than: "1.26") && !Updater.isNewer("1.26", than: ""))
@@ -290,6 +300,15 @@ import Foundation
             let back = await probe { _ in 10 }; check("恢复后变绿", back == .online && s.networkCheck.light == .green)
             let names = Check.all(Monitor.shared, s, nil); check("五个灯的顺序和短名", names.map(\.short) == ["Tun", "IPv6", "网络", "延迟", "良率"] && names.map(\.short) == MenuBar.lights.map(\.name))
             Monitor.shared.shutdown()
+        case "minute":        // 用真实的定时器，最多等一分钟
+            let m = Monitor(), born = Date(); XrayCore.override = URL(fileURLWithPath: "/nonexistent/core")
+            check("启动后不立刻测，等整分钟", m.nextRun == Monitor.nextMinute(born) || m.nextRun!.timeIntervalSince(born) <= 60)
+            while rows().isEmpty, Date().timeIntervalSince(born) < 70 { await wait(0.1) }
+            let t = m.history[m.nodes[0].id]?.last?.time.timeIntervalSince1970 ?? 1
+            check("整分钟准时开始", t.truncatingRemainder(dividingBy: 60) < 0.3 && rows().allSatisfy { $0[0].contains(":00+") || $0[0].contains(":00-") || $0[0].hasSuffix(":00Z") }, String(format: "晚 %.0f 毫秒", t.truncatingRemainder(dividingBy: 60) * 1000))
+            while m.busy { await wait(0.05) }
+            m.nextRun = Date().addingTimeInterval(-30); m.tick(); check("错过整分钟时等下一个", !m.busy && m.nextRun! > Date())
+            m.shutdown()
         case "missing":
             XrayCore.override = URL(fileURLWithPath: "/nonexistent/core")
             let m = Monitor(); await round(m)

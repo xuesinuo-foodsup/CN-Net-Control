@@ -144,7 +144,7 @@ struct FloatingView: View {
                     Spacer(minLength: 0)
                     if let e = m.latest(n.id)?.error, !e.isEmpty { Text(e).font(.system(size: 9)).lineLimit(1) }
                 }
-                NodeCharts(m: m, node: n, compact: true)
+                TodayChart(m: m, node: n)
             } else { Text("没有正在监控的线路").font(.system(size: 11)).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)

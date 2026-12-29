@@ -505,31 +505,30 @@ enum Files {
         let h = try FileHandle(forWritingTo: u); defer { try? h.close() }
         try h.seekToEnd(); try h.write(contentsOf: Data((s.csv + "\n").utf8))
     }
-    /// 从日志取回每个节点最近 keep 次结果和最近 keepSpeed 次测速，用来在启动时恢复折线图。最多往前找 days 天
-    static func recent(_ nodes: [Node], keep: Int, keepSpeed: Int, days: Int = 4) -> [UUID: (all: [Sample], speed: [Sample])] {
+    /// 从日志取回每个节点 since 之后的结果和其中的测速，用来在启动时恢复折线图
+    static func recent(_ nodes: [Node], since: Date) -> [UUID: (all: [Sample], speed: [Sample])] {
         var out: [UUID: (all: [Sample], speed: [Sample])] = [:], ids: [String: [UUID]] = [:]
         for n in nodes { out[n.id] = ([], []); ids[n.serverKey, default: []].append(n.id) }
         // 从新到旧逐条加入；同一轮已有结果时只留较好的一条
-        func put(_ s: Sample, _ a: inout [Sample], _ keep: Int) {
+        func put(_ s: Sample, _ a: inout [Sample]) {
             if let l = a.last, l.time == s.time { if Sample.rank(s.status) > Sample.rank(l.status) { a[a.count - 1] = s } }
-            else if a.count < keep { a.append(s) }
+            else { a.append(s) }
         }
-        let first = "proxy-\(Stats.dayString(Stats.lastDays(days).0)).csv"
+        let first = "proxy-\(Stats.dayString(since)).csv"
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: logs.path)) ?? [])
             .filter { $0.hasPrefix("proxy-") && $0.hasSuffix(".csv") && $0 >= first }.sorted(by: >)
         for f in files {
-            guard out.values.contains(where: { $0.all.count < keep || $0.speed.count < keepSpeed }) else { break }
             guard let d = try? Data(contentsOf: logs.appendingPathComponent(f)) else { continue }
             for line in String(decoding: d, as: UTF8.self).split(whereSeparator: \.isNewline).reversed() {
                 let c = Stats.fields(line)
-                guard Sample.complete(c), let same = ids[Node.key(c[2])], let t = Sample.iso.date(from: c[0]) else { continue }
+                guard Sample.complete(c), let same = ids[Node.key(c[2])], let t = Sample.iso.date(from: c[0]), t >= since else { continue }
                 var s = Sample(); s.time = t; s.node = c[1]; s.server = c[2]; s.ip = c[3]; s.status = c[4]
                 s.localMs = Double(c[5]); s.tcpMs = Double(c[6]); s.firstMs = Double(c[7]); s.delayMs = Double(c[8]); s.mbps = Double(c[9])
                 s.bytes = Int(c[10]) ?? 0; s.seconds = Double(c[11]); s.iface = c[12]; s.error = c[13]
                 if c.count == 17 { s.isp = c[14]; s.app = c[15]; s.xray = c[16] }
                 for id in same {
-                    put(s, &out[id]!.all, keep)
-                    if s.tested { put(s, &out[id]!.speed, keepSpeed) }
+                    put(s, &out[id]!.all)
+                    if s.tested { put(s, &out[id]!.speed) }
                 }
             }
         }

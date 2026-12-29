@@ -159,8 +159,7 @@ struct Check: Equatable, Sendable {
         guard let worst = past.filter({ $0.1.light.severity > now.light.severity }).max(by: { ($0.1.light.severity, $0.0.delayMs ?? 0) < ($1.1.light.severity, $1.0.delayMs ?? 0) }) else { return now }
         return Check(light: worst.1.light, detail: "\(cur)，5 分钟内" + (worst.0.delayMs == nil ? "有一次没测到延迟" : "最差 \(worst.1.detail)"))
     }
-    /// 从这个延迟起亮黄灯，折线图在这里画虚线
-    static let slowMs = 250.0
+    static let slowMs = Stats.slowMs
     /// 单次结果
     static func delay(_ s: Sample?) -> Check {
         guard let s else { return Check(detail: "还没有结果") }

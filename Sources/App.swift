@@ -42,7 +42,12 @@ final class Monitor: ObservableObject {
     private var sinceSpeed = Probe.speedEvery       // 距上次测速的有效轮数，首轮就测
     private var epoch: [UUID: Int] = [:]            // 每次开关加一，用来识别测量途中被开关过的节点
     private var canSave = true
-    nonisolated static let keep = 240, keepSpeed = keep / Probe.speedEvery   // 约 4 小时
+    nonisolated static let span: TimeInterval = 86400      // 折线图保留 24 小时
+    /// 过去 7 天（不含今天）各时段的断连和高延迟，键是 Node.serverKey。每天和节点变动时重算
+    @Published private(set) var risks: [String: [RiskBin]] = [:]
+    private var riskKey = ""
+    /// 每轮都从整分钟开始
+    nonisolated static func nextMinute(_ now: Date = Date()) -> Date { Date(timeIntervalSince1970: (floor(now.timeIntervalSince1970 / 60) + 1) * 60) }
 
     init() {
         let s = UserDefaults.standard.integer(forKey: "sizeMB")
@@ -58,21 +63,30 @@ final class Monitor: ObservableObject {
         save()
         refreshActivity()
         Task { await restoreHistory(nodes) }
-        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
+        // 对齐到整秒，整分钟一到就触发
+        let t = Timer(fire: Date(timeIntervalSince1970: ceil(Date().timeIntervalSince1970)), interval: 0.5, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
         RunLoop.main.add(t, forMode: .common); timer = t
     }
 
     /// 从日志恢复折线图，启动时和新加节点时用；删掉又加回来的节点由此接上以前的记录。读日志期间可能已有新结果，接在后面
     func restoreHistory(_ list: [Node]) async {
-        let r = await bg { Files.recent(list, keep: Self.keep, keepSpeed: Self.keepSpeed) }
-        func merge(_ old: [Sample], _ new: [Sample]?, _ keep: Int) -> [Sample] {
+        let r = await bg { Files.recent(list, since: Date().addingTimeInterval(-Self.span)) }
+        func merge(_ old: [Sample], _ new: [Sample]?) -> [Sample] {
             let new = new ?? [], start = new.first?.time ?? .distantFuture
-            return Array((old.filter { $0.time < start.addingTimeInterval(-1) } + new).suffix(keep))
+            return old.filter { $0.time < start.addingTimeInterval(-1) } + new
         }
         for (id, v) in r where nodes.contains(where: { $0.id == id }) {
-            if !v.all.isEmpty { history[id] = merge(v.all, history[id], Self.keep) }
-            if !v.speed.isEmpty { speeds[id] = merge(v.speed, speeds[id], Self.keepSpeed) }
+            if !v.all.isEmpty { history[id] = merge(v.all, history[id]) }
+            if !v.speed.isEmpty { speeds[id] = merge(v.speed, speeds[id]) }
         }
+        await refreshRisks()
+    }
+    func refreshRisks() async {
+        let list = nodes, key = Stats.dayString(Date()) + list.map(\.serverKey).sorted().joined(separator: "|")
+        guard key != riskKey else { return }
+        riskKey = key
+        let r = await bg { Stats.risks(list) }
+        if riskKey == key { risks = r }
     }
 
     var active: [Node] { nodes.filter(\.enabled) }
@@ -150,7 +164,7 @@ final class Monitor: ObservableObject {
         nodes[i].enabled = on
         epoch[id, default: 0] += 1
         if !on { stopCore(id) }
-        nextRun = active.isEmpty ? nil : (on ? Date() : nextRun)
+        nextRun = active.isEmpty ? nil : (on ? Self.nextMinute() : nextRun)
         save(); refreshActivity()
     }
     func setAll(_ on: Bool) { for n in nodes where n.enabled != on { set(n.id, on) } }
@@ -170,7 +184,7 @@ final class Monitor: ObservableObject {
     /// 有节点在监控时运行 caffeinate 防止 Mac 休眠（屏幕仍可熄灭），全部停止后关闭
     private func refreshActivity() {
         if active.isEmpty { stopCaffeinate() } else { startCaffeinate() }
-        if nextRun == nil, !active.isEmpty { nextRun = Date() }
+        if nextRun == nil, !active.isEmpty { nextRun = Self.nextMinute() }
     }
 
     private func startCaffeinate() {
@@ -185,16 +199,23 @@ final class Monitor: ObservableObject {
 
     private func tick() {
         guard !busy, let n = nextRun, Date() >= n, !active.isEmpty else { return }
+        // 电脑刚唤醒等原因错过了整分钟，等下一个
+        if Date().timeIntervalSince(n) > 5 { nextRun = Self.nextMinute(); return }
         busy = true
         Task {
             refreshActivity()    // caffeinate 若被外部结束就重新拉起；若此刻已全部停止则不会启动
             await runRound()
             busy = false
             // 对齐到下一个整分钟
-            nextRun = active.isEmpty ? nil : Date(timeIntervalSince1970: (floor(Date().timeIntervalSince1970 / 60) + 1) * 60)
+            nextRun = active.isEmpty ? nil : Self.nextMinute()
+            await refreshRisks()
         }
     }
 
+    private func trim(_ a: inout [Sample]) {
+        let from = Date().addingTimeInterval(-Self.span)
+        if let i = a.firstIndex(where: { $0.time >= from }), i > 0 { a.removeFirst(i) }
+    }
     private func bg<T: Sendable>(_ f: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { c in DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: f()) } }
     }
@@ -276,195 +297,16 @@ final class Monitor: ObservableObject {
             if s.status == "fail", s.localMs == nil, s.tcpMs == nil { s.status = "local_down" }
             do { try Files.append(s) } catch { notice = "写日志失败：\(error.localizedDescription)" }
             history[n.id, default: []].append(s)
-            if history[n.id]!.count > Self.keep { history[n.id]!.removeFirst() }
+            trim(&history[n.id]!)
             if speedNodes.contains(where: { $0.id == n.id }), s.status != "local_down", s.status != "app_error" {
                 speeds[n.id, default: []].append(s)
-                if speeds[n.id]!.count > Self.keepSpeed { speeds[n.id]!.removeFirst() }
+                trim(&speeds[n.id]!)
             }
         }
     }
 }
 
 // MARK: - 界面
-
-/// 报告鼠标在视图里的横坐标，移开时为 nil。
-/// 不用 SwiftUI 自带的悬停：悬浮窗不抢焦点，App 在后台时也要能响应。不接收点击，拖动窗口和右键菜单照常
-struct HoverX: NSViewRepresentable {
-    let report: (CGFloat?) -> Void
-    final class Tracker: NSView {
-        var report: (CGFloat?) -> Void = { _ in }
-        private var token: NSObjectProtocol?
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            trackingAreas.forEach(removeTrackingArea)
-            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
-        }
-        override func hitTest(_ p: NSPoint) -> NSView? { nil }
-        override func mouseEntered(with e: NSEvent) { mouseMoved(with: e) }
-        override func mouseMoved(with e: NSEvent) { report(convert(e.locationInWindow, from: nil).x) }
-        override func mouseExited(with e: NSEvent) { report(nil) }
-        /// 窗口被收起时收不到移开事件，要自己清掉，免得再打开时还留着
-        override func viewDidMoveToWindow() {
-            if let token { NotificationCenter.default.removeObserver(token) }
-            token = window.map { w in
-                NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { [weak self, weak w] _ in
-                    MainActor.assumeIsolated { if w?.occlusionState.contains(.visible) == false { self?.report(nil) } }
-                }
-            }
-        }
-        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
-    }
-    func makeNSView(context: Context) -> Tracker { let v = Tracker(); v.report = report; return v }
-    func updateNSView(_ v: Tracker, context: Context) { v.report = report }
-}
-
-/// 把提示放在图的上方，水平跟着 x 走；不超出图的右边，太窄时向左伸出
-private struct AboveAt: Layout {
-    let x: CGFloat
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
-    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for s in subviews {
-            let z = s.sizeThatFits(.unspecified)
-            s.place(at: CGPoint(x: b.minX + min(max(x - z.width / 2, 0), b.width - z.width), y: b.minY - z.height - 1), proposal: .unspecified)
-        }
-    }
-}
-
-/// 折线图。横轴共 Monitor.keep 格，每格一轮测量，最右边是最近一轮；两张图用同样的格子，所以时间区间一致
-struct Spark: View {
-    /// value 为空画竖线：localDown 是本机断网，灰色；其余是线路的问题，红色
-    struct Point: Equatable { let slot: Int; let value: Double?; var localDown = false; var time = Date.distantPast; var status = "ok" }
-    /// 离横坐标 x 最近的一个点
-    static func nearest(_ p: [Point], x: CGFloat, width: CGFloat) -> Point? {
-        let slot = (x - 1) / max(width - 2, 1) * CGFloat(Monitor.keep - 1)
-        return p.min { abs(CGFloat($0.slot) - slot) < abs(CGFloat($1.slot) - slot) }
-    }
-    /// 悬停提示：时间和数值，没有数值时说明原因。不是今天的带上日期
-    static func label(_ p: Point, unit: String, now: Date = Date()) -> String {
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = Calendar.current.isDate(p.time, inSameDayAs: now) ? "HH:mm" : "MM-dd HH:mm"
-        let v = p.value.map { String(format: unit == "ms" ? "%.0f " : "%.1f ", $0) + unit }
-            ?? ["fail": "断连", "local_down": "本机断网", "app_error": "监控程序出错"][p.status] ?? "没测到"
-        return f.string(from: p.time) + "  " + v
-    }
-    let points: [Point]; let color: Color; let height: CGFloat
-    /// 数值对应的高度，0 为底、1 为顶。不给时按最大值自动缩放
-    var scale: ((Double) -> Double)?
-    /// 在这个数值处画一条横虚线，要与 scale 一起用
-    var guide: Double?
-    var unit = ""
-    /// 鼠标所在的横坐标
-    @State private var hover: CGFloat?
-    /// 延迟的纵轴：0–200 ms 占下半，200–800 ms 占上半，两段各自均匀；超过 800 ms 画在顶端
-    static func delayHeight(_ ms: Double) -> Double { ms <= 200 ? max(ms, 0) / 400 : min(0.5 + (ms - 200) / 1200, 1) }
-    /// 把历史里符合条件的轮次放到对应的格子
-    static func points(_ h: [Sample], _ value: KeyPath<Sample, Double?>, where on: (Sample) -> Bool = { _ in true }) -> [Point] {
-        h.enumerated().compactMap { i, s in on(s) ? Point(slot: Monitor.keep - h.count + i, value: s[keyPath: value], localDown: s.status == "local_down", time: s.time, status: s.status) : nil }
-    }
-    var body: some View {
-        Canvas { ctx, size in
-            let top = max(points.compactMap(\.value).max() ?? 1, 0.001) * 1.1
-            if let guide, let scale {   // 先画，压在折线下面
-                let y = 1 + (size.height - 2) * (1 - scale(guide))
-                ctx.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: size.width, y: y)) },
-                           with: .color(.secondary.opacity(0.5)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            }
-            var p = Path(), drawing = false
-            for q in points {
-                let x = 1 + (size.width - 2) * CGFloat(q.slot) / CGFloat(Monitor.keep - 1)
-                if let v = q.value {
-                    // 固定纵轴时上下各留 1 点，贴着顶端的线不会被裁掉一半
-                    let pt = CGPoint(x: x, y: scale.map { 1 + (size.height - 2) * (1 - $0(v)) } ?? size.height * (1 - v / top))
-                    if drawing { p.addLine(to: pt) } else { p.move(to: pt); p.addLine(to: CGPoint(x: x + 0.5, y: pt.y)) }
-                    drawing = true
-                } else {
-                    drawing = false
-                    ctx.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(q.localDown ? .gray.opacity(0.45) : .red.opacity(0.35)))
-                }
-            }
-            ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-            if let hover, let q = Self.nearest(points, x: hover, width: size.width) {
-                let x = 1 + (size.width - 2) * CGFloat(q.slot) / CGFloat(Monitor.keep - 1)
-                ctx.fill(Path(CGRect(x: x - 0.5, y: 0, width: 1, height: size.height)), with: .color(.primary.opacity(0.5)))
-                if let v = q.value {
-                    let y = scale.map { 1 + (size.height - 2) * (1 - $0(v)) } ?? size.height * (1 - v / top)
-                    ctx.fill(Path(ellipseIn: CGRect(x: x - 3, y: y - 3, width: 6, height: 6)), with: .color(color))
-                }
-            }
-        }
-        .frame(height: height)
-        .overlay { HoverX { if hover != $0 { hover = $0 } } }
-        .overlay {
-            GeometryReader { g in
-                if let hover, let q = Self.nearest(points, x: hover, width: g.size.width) {
-                    AboveAt(x: 1 + (g.size.width - 2) * CGFloat(q.slot) / CGFloat(Monitor.keep - 1)) {
-                        Text(Self.label(q, unit: unit)).font(.system(size: height < 30 ? 10 : 11, weight: .medium)).monospacedDigit().fixedSize()
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: .windowBackgroundColor)))
-                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.2)))
-                    }
-                }
-            }.allowsHitTesting(false)
-        }
-    }
-}
-
-struct Metric: View {
-    let title: String, value: String, unit: String, detail: String, help: String
-    let points: [Spark.Point]; let color: Color; let compact: Bool
-    var scale: ((Double) -> Double)?
-    var guide: Double?
-    var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 1 : 4) {
-            // 说明只挂在文字上：图上悬停时显示的是数值，两种提示不能叠在一起
-            Text(title).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary).help(help)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(value).font(.system(size: compact ? 15 : 24, weight: .semibold)).monospacedDigit()
-                Text(unit).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary)
-            }.help(help)
-            Spark(points: points, color: color, height: compact ? 24 : 34, scale: scale, guide: guide, unit: unit)
-            Text(detail).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary).monospacedDigit().help(help)
-        }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// 两列按 4:1 分宽
-struct FourToOne: Layout {
-    let spacing: CGFloat
-    private func widths(_ w: CGFloat) -> [CGFloat] { let u = max(w - spacing, 0) / 5; return [u * 4, u] }
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let w = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 600, height: 0)).width
-        let h = zip(subviews, widths(w)).map { $0.sizeThatFits(ProposedViewSize(width: $1, height: nil)).height }.max() ?? 0
-        return CGSize(width: w, height: h)
-    }
-    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = b.minX
-        for (s, w) in zip(subviews, widths(b.width)) { s.place(at: CGPoint(x: x, y: b.minY), proposal: ProposedViewSize(width: w, height: b.height)); x += w + spacing }
-    }
-}
-
-/// 延迟和下载速度的数值与折线图，主窗口和悬浮窗共用
-struct NodeCharts: View {
-    @ObservedObject var m: Monitor
-    let node: Node; let compact: Bool
-    private func clock(_ d: Date) -> String { d.formatted(date: Calendar.current.isDateInToday(d) ? .omitted : .abbreviated, time: .shortened) }
-    private func stats(_ v: [Double]) -> String {
-        guard !v.isEmpty else { return "暂无数据" }
-        return String(format: "平均 %.0f · 最低 %.0f · 最高 %.0f", v.reduce(0, +) / Double(v.count), v.min()!, v.max()!)
-    }
-    var body: some View {
-        let h = m.history[node.id] ?? [], last = m.latest(node.id), sp = m.speeds[node.id]?.last
-        let range = h.first.map { " · " + clock($0.time) + " 至 " + clock(h.last!.time) } ?? ""
-        let tested = h.filter(\.tested).compactMap(\.mbps), when = sp.map { clock($0.time) + " 测" } ?? "暂无数据"
-        let delay = stats(h.compactMap(\.delayMs)) + range
-        FourToOne(spacing: compact ? 10 : 24) {
-            Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: delay, help: delay + "\n纵轴：中间是 200 ms，顶端是 800 ms 及以上\n横虚线：250 ms，达到后亮黄灯\n红色竖线：线路断连或没测到；灰色竖线：本机断网",
-                   points: Spark.points(h, \.delayMs), color: .blue, compact: compact, scale: Spark.delayHeight, guide: Check.slowMs)
-            Metric(title: "下载速度", value: sp?.mbps.map { String(format: compact && $0 >= 10 ? "%.0f" : "%.1f", $0) } ?? "–", unit: "Mbps", detail: when,
-                   help: stats(tested) + " · 最近一次 " + when, points: Spark.points(h, \.mbps, where: \.tested), color: .teal, compact: compact)
-        }
-    }
-}
 
 /// 名称旁边的地址和状态，首页和监控页共用
 struct NodeStatus: View {
@@ -498,11 +340,11 @@ struct NodeMetrics: View {
     var body: some View {
         let h = m.history[node.id] ?? [], last = m.latest(node.id)
         VStack(alignment: .leading, spacing: 12) {
-            NodeCharts(m: m, node: node, compact: false)
+            NodeCharts(m: m, node: node)
             HStack {
                 Text(last.map { "最近一次 " + $0.time.formatted(date: .omitted, time: .standard) } ?? "还没有测量")
                 if let t = last?.tcpMs { Text(String(format: "· 直连服务器 %.0f ms", t)) }
-                if !h.isEmpty { Text("· 最近 \(h.count) 次成功 \(h.filter { $0.status == "ok" }.count) 次") }
+                if !h.isEmpty { Text("· 24 小时内 \(h.count) 次成功 \(h.filter { $0.status == "ok" }.count) 次") }
                 if let e = last?.error, !e.isEmpty { Text("· " + e).foregroundStyle(.red).lineLimit(1) }
             }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
