@@ -279,7 +279,7 @@ extension Light {
         guard t != shown else { return }
         shown = t
         // 全都不显示时留一个图标，否则状态栏里就找不到它了
-        item?.button?.image = t.isEmpty ? NSImage(systemSymbolName: "network", accessibilityDescription: "VLESS Net Control") : MenuBar.image(t)
+        item?.button?.image = t.isEmpty ? NSImage(systemSymbolName: "network", accessibilityDescription: "CN Net Control") : MenuBar.image(t)
     }
 
     /// 每次弹出前按当前窗口状态重写菜单

@@ -15,7 +15,7 @@ import SwiftUI
         } catch { if SMAppService.mainApp.status != .requiresApproval { Monitor.shared.notice = "设置开机自启失败：" + error.localizedDescription } }
         refresh()
         if v, status == .requiresApproval {
-            Monitor.shared.notice = "请在“系统设置 → 通用 → 登录项”里允许 VLESS Net Control"
+            Monitor.shared.notice = "请在“系统设置 → 通用 → 登录项”里允许 CN Net Control"
             SMAppService.openSystemSettingsLoginItems()
         }
     }
