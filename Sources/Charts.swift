@@ -44,12 +44,12 @@ private struct AboveAt: Layout {
     }
 }
 
-/// 折线图，横轴是一段固定的时间，按测量时间定位；电脑睡眠等没有记录的时段留空
+/// 折线图，横轴是一段固定的时间，按测量时间定位；电脑睡眠、本机断网等测不了线路的时段留空
 struct Spark: View {
-    /// value 为空画竖线：本机断网为灰色；其余是线路的问题，红色
+    /// value 为空时，线路的问题画红色竖线；本机断网留空，与没有记录一样
     struct Point: Equatable {
         let time: Date; let value: Double?; var status = "ok"
-        var localDown: Bool { status == "local_down" }
+        var isBad: Bool { value == nil && status != "local_down" }
     }
     struct Axis: Equatable {
         let start: Date, end: Date
@@ -131,10 +131,8 @@ struct Spark: View {
                 ctx.stroke(Path { $0.move(to: CGPoint(x: 0, y: y(guide))); $0.addLine(to: CGPoint(x: w, y: y(guide))) },
                            with: .color(.secondary.opacity(0.5)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
-            for (local, c) in [(true, Color.gray.opacity(0.45)), (false, Color.red.opacity(0.4))] {
-                let xs = points.filter { $0.value == nil && $0.localDown == local }.map { axis.x($0.time, w) }
-                ctx.fill(Path { p in for b in Self.bars(xs) { p.addRect(CGRect(x: b.x, y: y0, width: b.width, height: h)) } }, with: .color(c))
-            }
+            let bad = points.filter(\.isBad).map { axis.x($0.time, w) }
+            ctx.fill(Path { p in for b in Self.bars(bad) { p.addRect(CGRect(x: b.x, y: y0, width: b.width, height: h)) } }, with: .color(.red.opacity(0.4)))
             var p = Path(), last: Date?
             for q in points {
                 guard let v = q.value else { last = nil; continue }
@@ -224,7 +222,7 @@ struct FourToOne: Layout {
     }
 }
 
-private let delayHelp = "\n纵轴：中间是 200 ms，顶端是 800 ms 及以上\n横虚线：250 ms，达到后亮黄灯\n红色竖线：线路断连或没测到；灰色竖线：本机断网"
+private let delayHelp = "\n纵轴：中间是 200 ms，顶端是 800 ms 及以上\n横虚线：250 ms，达到后亮黄灯\n红色竖线：线路断连或没测到；空白：本机断网、电脑睡眠或程序没开"
 private func summary(_ v: [Double]) -> String {
     guard !v.isEmpty else { return "暂无数据" }
     return String(format: "平均 %.0f · 最低 %.0f · 最高 %.0f", v.reduce(0, +) / Double(v.count), v.min()!, v.max()!)

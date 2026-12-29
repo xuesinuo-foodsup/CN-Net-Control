@@ -254,7 +254,7 @@ import Foundation
             check("Tun 灯：没运行、没开都为红，开了为绿", tn(false, true) == .red && tn(false, nil) == .red && tn(true, false) == .red && tn(true, true) == .green && tn(true, nil) == .none)
             check("延迟图纵轴：200 在正中，800 及以上在顶端", [0, 100, 200, 500, 800, 5000].map(Spark.delayHeight) == [0, 0.25, 0.5, 0.75, 1, 1])
             let marks = Spark.points(["ok", "fail", "local_down", "partial"].map { var s = Sample(); s.status = $0; if $0 == "ok" { s.delayMs = 90 }; return s }, \.delayMs, in: .last24h(Date().addingTimeInterval(60)))
-            check("折线图：只有本机断网标为灰线", marks.map(\.localDown) == [false, false, true, false] && marks.map { $0.value == nil } == [false, true, true, true])
+            check("折线图：线路问题画红线，本机断网留空", marks.map(\.isBad) == [false, true, false, true] && marks.map { $0.value == nil } == [false, true, true, true])
             let noon = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 12, minute: 5))!
             func lb(_ v: Double?, _ st: String, _ unit: String = "ms", _ ago: Double = 0) -> String { Spark.label(.init(time: noon.addingTimeInterval(-ago), value: v, status: st), unit: unit, now: noon) }
             check("悬停提示文字", lb(917.4, "ok") == "12:05  917 ms" && lb(35.25, "ok", "Mbps", 86400).hasPrefix("03-09 12:05  35.") && lb(nil, "fail") == "12:05  断连" && lb(nil, "local_down") == "12:05  本机断网" && lb(nil, "partial") == "12:05  没测到")
