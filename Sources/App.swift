@@ -294,6 +294,8 @@ struct Spark: View {
     let points: [Point]; let color: Color; let height: CGFloat
     /// 数值对应的高度，0 为底、1 为顶。不给时按最大值自动缩放
     var scale: ((Double) -> Double)?
+    /// 在这个数值处画一条横虚线，要与 scale 一起用
+    var guide: Double?
     /// 延迟的纵轴：0–200 ms 占下半，200–800 ms 占上半，两段各自均匀；超过 800 ms 画在顶端
     static func delayHeight(_ ms: Double) -> Double { ms <= 200 ? max(ms, 0) / 400 : min(0.5 + (ms - 200) / 1200, 1) }
     /// 把历史里符合条件的轮次放到对应的格子
@@ -303,6 +305,11 @@ struct Spark: View {
     var body: some View {
         Canvas { ctx, size in
             let top = max(points.compactMap(\.value).max() ?? 1, 0.001) * 1.1
+            if let guide, let scale {   // 先画，压在折线下面
+                let y = 1 + (size.height - 2) * (1 - scale(guide))
+                ctx.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: size.width, y: y)) },
+                           with: .color(.secondary.opacity(0.5)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
             var p = Path(), drawing = false
             for q in points {
                 let x = 1 + (size.width - 2) * CGFloat(q.slot) / CGFloat(Monitor.keep - 1)
@@ -326,6 +333,7 @@ struct Metric: View {
     let title: String, value: String, unit: String, detail: String, help: String
     let points: [Spark.Point]; let color: Color; let compact: Bool
     var scale: ((Double) -> Double)?
+    var guide: Double?
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 1 : 4) {
             Text(title).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary)
@@ -333,7 +341,7 @@ struct Metric: View {
                 Text(value).font(.system(size: compact ? 15 : 24, weight: .semibold)).monospacedDigit()
                 Text(unit).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary)
             }
-            Spark(points: points, color: color, height: compact ? 24 : 34, scale: scale)
+            Spark(points: points, color: color, height: compact ? 24 : 34, scale: scale, guide: guide)
             Text(detail).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary).monospacedDigit()
         }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).help(help)
     }
@@ -369,8 +377,8 @@ struct NodeCharts: View {
         let tested = h.filter(\.tested).compactMap(\.mbps), when = sp.map { clock($0.time) + " 测" } ?? "暂无数据"
         let delay = stats(h.compactMap(\.delayMs)) + range
         FourToOne(spacing: compact ? 10 : 24) {
-            Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: delay, help: delay + "\n纵轴：中间是 200 ms，顶端是 800 ms 及以上\n红色竖线：线路断连或没测到；灰色竖线：本机断网",
-                   points: Spark.points(h, \.delayMs), color: .blue, compact: compact, scale: Spark.delayHeight)
+            Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: delay, help: delay + "\n纵轴：中间是 200 ms，顶端是 800 ms 及以上\n横虚线：250 ms，达到后亮黄灯\n红色竖线：线路断连或没测到；灰色竖线：本机断网",
+                   points: Spark.points(h, \.delayMs), color: .blue, compact: compact, scale: Spark.delayHeight, guide: Check.slowMs)
             Metric(title: "下载速度", value: sp?.mbps.map { String(format: compact && $0 >= 10 ? "%.0f" : "%.1f", $0) } ?? "–", unit: "Mbps", detail: when,
                    help: stats(tested) + " · 最近一次 " + when, points: Spark.points(h, \.mbps, where: \.tested), color: .teal, compact: compact)
         }

@@ -159,6 +159,8 @@ struct Check: Equatable, Sendable {
         guard let worst = past.filter({ $0.1.light.severity > now.light.severity }).max(by: { ($0.1.light.severity, $0.0.delayMs ?? 0) < ($1.1.light.severity, $1.0.delayMs ?? 0) }) else { return now }
         return Check(light: worst.1.light, detail: "\(cur)，5 分钟内" + (worst.0.delayMs == nil ? "有一次没测到延迟" : "最差 \(worst.1.detail)"))
     }
+    /// 从这个延迟起亮黄灯，折线图在这里画虚线
+    static let slowMs = 250.0
     /// 单次结果
     static func delay(_ s: Sample?) -> Check {
         guard let s else { return Check(detail: "还没有结果") }
@@ -169,7 +171,7 @@ struct Check: Equatable, Sendable {
         default: break
         }
         guard let d = s.delayMs else { return Check(light: .yellow, detail: "能连通，但没测到延迟") }
-        return Check(light: d < 250 ? .green : d < 800 ? .yellow : .red, detail: String(format: "%.0f ms", d))
+        return Check(light: d < slowMs ? .green : d < 800 ? .yellow : .red, detail: String(format: "%.0f ms", d))
     }
     /// statuses 为各条监控中线路的最近状态，nil 表示还没有结果
     static func lines(_ statuses: [String?]) -> Check {
