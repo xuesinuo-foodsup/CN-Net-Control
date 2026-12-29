@@ -5,6 +5,7 @@ import Combine
 struct HomeView: View {
     @ObservedObject var m: Monitor
     @ObservedObject var net = NetStatus.shared
+    @ObservedObject private var updater = Updater.shared
     let openMonitor: () -> Void
     @AppStorage(MenuBar.delayKey) private var showDelay = true
     @AppStorage(MenuBar.speedKey) private var showSpeed = true
@@ -137,6 +138,12 @@ struct HomeView: View {
                 setting("悬浮窗透明度") {
                     ForEach(Clarity.allCases, id: \.rawValue) { c in Chip(name: c.name, on: Clarity(stored: clarity) == c) { clarity = c.rawValue } }
                 }
+                setting("版本") {
+                    Text(Updater.current).monospacedDigit()
+                    Text(updater.summary).foregroundStyle(updater.outcome == .failed && !updater.checking ? Color.red : Color.secondary).monospacedDigit().lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button("检查更新") { Task { await updater.check() } }.disabled(updater.checking)
+                }.frame(height: 26)
             }
         }.card()
     }
@@ -294,10 +301,12 @@ extension Light {
         add((Windows.shared.isShown(.float) ? "隐藏" : "显示") + "悬浮窗", #selector(float))
         add((Windows.shared.isShown(.main) ? "隐藏" : "显示") + "主窗口", #selector(main))
         menu.addItem(.separator())
+        add("检查更新", #selector(checkUpdate))
         add("退出", #selector(quit))
     }
     @objc private func main() { Windows.shared.toggle(.main) }
     @objc private func float() { Windows.shared.toggle(.float) }
+    @objc private func checkUpdate() { Updater.shared.checkAndTell() }
     @objc private func download() { Updater.shared.download() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

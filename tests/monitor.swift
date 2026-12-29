@@ -73,19 +73,19 @@ import Foundation
             let bar = StatusBar.shared; bar.start(); let menu = bar.item!.menu!
             func titles() -> [String] { bar.menuNeedsUpdate(menu); return menu.items.filter { !$0.isSeparatorItem }.map(\.title) }
             func pick(_ i: Int) async { bar.menuNeedsUpdate(menu); menu.performActionForItem(at: i); await wait(0.4) }
-            check("菜单：都没显示", titles() == ["显示悬浮窗", "显示主窗口", "退出"])
-            await pick(0); check("菜单显示悬浮窗，位置不变", up() == [false, true] && p.frame.maxY == top && titles() == ["隐藏悬浮窗", "显示主窗口", "退出"])
-            await pick(1); check("菜单显示主窗口，悬浮窗收起", up() == [true, false] && titles() == ["显示悬浮窗", "隐藏主窗口", "退出"])
+            check("菜单：都没显示", titles() == ["显示悬浮窗", "显示主窗口", "检查更新", "退出"])
+            await pick(0); check("菜单显示悬浮窗，位置不变", up() == [false, true] && p.frame.maxY == top && titles() == ["隐藏悬浮窗", "显示主窗口", "检查更新", "退出"])
+            await pick(1); check("菜单显示主窗口，悬浮窗收起", up() == [true, false] && titles() == ["显示悬浮窗", "隐藏主窗口", "检查更新", "退出"])
             await pick(0); check("菜单显示悬浮窗，主窗口收起", up() == [false, true])
             await click(44); check("点返回，切到主窗口", up() == [true, false])
             await pick(1); check("菜单隐藏主窗口", up() == [false, false] && titles()[1] == "显示主窗口")
             await pick(0); await pick(0); check("菜单隐藏悬浮窗", up() == [false, false])
-            Updater.shared.latest = "9.9"; check("有新版时菜单第一项是下载", titles() == ["下载新版 9.9", "显示悬浮窗", "显示主窗口", "退出"])
+            Updater.shared.latest = "9.9"; check("有新版时菜单第一项是下载", titles() == ["下载新版 9.9", "显示悬浮窗", "显示主窗口", "检查更新", "退出"])
             f.show(.float); await wait(0.5); let tall = p.frame
             Updater.shared.latest = nil; await wait(0.5); let short = p.frame
             Updater.shared.latest = "9.9"; await wait(0.5)
             check("悬浮窗横幅出现时变高、收起时还原，顶边不动", tall.height > short.height + 15 && p.frame == tall && abs(tall.maxY - short.maxY) < 1, "\(tall) \(short)")
-            Updater.shared.latest = nil; await wait(0.3); f.closePanel(); check("没有新版时菜单照旧", titles() == ["显示悬浮窗", "显示主窗口", "退出"])
+            Updater.shared.latest = nil; await wait(0.3); f.closePanel(); check("没有新版时菜单照旧", titles() == ["显示悬浮窗", "显示主窗口", "检查更新", "退出"])
             f.openAtLogin(); check("隐藏后重启仍只留状态栏", up() == [false, false])
             Files.store.removePersistentDomain(forName: "local.proxymonitor.test")
             Monitor.shared.shutdown()
@@ -172,9 +172,9 @@ import Foundation
             let n = NetInfo.load(tun: V2rayN.settings()?.tun ?? false), aaaa = Net.resolve("ipv6.ddnspod.com", iface: n.iface, v6: true)
             check("本机网络信息", !n.v4Local.isEmpty && !n.v4Public.isEmpty && n.mac.count == 17 && n.hardwareMac.count == 17, "\(n.kind) IPv6=\(n.ipv6)")
             check("查到运营商", !n.isp.isEmpty, "\(n.isp) 泄露实测=\(n.leak)")
-            let up2 = await Updater.resolve(Updater.page("XTLS/Xray-core"))
+            let up2 = await Updater.resolve(Updater.fresh("XTLS/Xray-core"))
             check("能从 GitHub 查到最新版本", up2.flatMap(Updater.version) != nil, up2?.lastPathComponent ?? "没连上")
-            let mine = await Updater.resolve(Updater.page()); print("    本仓库：", mine?.path ?? "没连上")
+            let mine = await Updater.resolve(Updater.fresh()); print("    本仓库：", mine?.path ?? "没连上")
             check("AAAA 查询", aaaa.map { NetInfo.parseIP($0, v6: true) != nil } ?? false, aaaa ?? "")
         case "v2rayn":
             // 本机真实的 v2rayN 数据
@@ -257,6 +257,18 @@ import Foundation
             func ver(_ s: String) -> String? { Updater.version(URL(string: "https://github.com/a/b/releases" + s)!) }
             check("从跳转地址取版本号", ver("/tag/v1.26") == "1.26" && ver("/tag/2.0.1") == "2.0.1" && ver("") == nil && ver("/latest") == nil && ver("/tag/nightly") == nil)
             check("版本比较", Updater.isNewer("1.10", than: "1.9") && Updater.isNewer("2", than: "1.99") && Updater.isNewer("1.26.1", than: "1.26") && !Updater.isNewer("1.26", than: "1.26.0") && !Updater.isNewer("1.25", than: "1.26") && !Updater.isNewer("1.26", than: ""))
+            // 检查更新的结果，用假的网址和版本（测试程序自己没有版本号，认不出就不算新）
+            let up = Updater.shared
+            func tag(_ t: String) -> URL { URL(string: "https://github.com/a/b/releases" + t)! }
+            check("检查用的网址绕过缓存", Updater.fresh().absoluteString.contains("releases/latest?t=") && Updater.interval == 3600)
+            check("还没检查", up.summary == "还没有检查")
+            up.fetch = { nil }; await up.check(); check("连不上时说明", up.outcome == .failed && up.summary.hasPrefix("连不上 GitHub"))
+            up.fetch = { tag("") }; await up.check(); check("没有新版时说明", up.outcome == .ok && up.latest == nil && up.summary.hasPrefix("已是最新"))
+            up.latest = "9.9"; up.fetch = { nil }; await up.check(); check("检查失败不撤掉已有的新版提示", up.latest == "9.9")
+            nonisolated(unsafe) var hits = 0
+            up.fetch = { hits += 1; try? await Task.sleep(for: .seconds(0.3)); return tag("") }
+            async let one: Void = up.check(); async let two: Void = up.check(); _ = await (one, two)
+            check("同时点两次只查一次，都等到结果", hits == 1 && !up.checking && up.latest == nil)
             let nw = MenuBar.items(status: nil, delay: nil, mbps: nil, lights: [], isp: "", showDelay: false, showSpeed: false, showISP: false, update: true)
             check("状态栏 NEW，其他项全关也显示", nw.map(\.top) == ["NEW"] && nw[0].highlight)
             let cl = Clarity.allCases
