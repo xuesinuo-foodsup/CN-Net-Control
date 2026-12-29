@@ -128,6 +128,7 @@ struct FloatingView: View {
     var body: some View {
         let node = m.shownNode(net.v2rayN?.currentKey), v6 = net.ipv6Check, checks = Check.all(m, net, node)
         VStack(alignment: .leading, spacing: 6) {
+            NoCoreBanner(compact: true)
             UpdateBanner(compact: true)
             HStack(spacing: 10) {
                 ForEach(checks, id: \.title) { c in

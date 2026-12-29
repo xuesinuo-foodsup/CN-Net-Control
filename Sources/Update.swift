@@ -56,27 +56,49 @@ import SwiftUI
     }
 }
 
-/// 有新版本时的横幅，点击打开下载页面；没有新版本时不占位置
+/// 窗口顶部的横幅，整条可以点击
+struct Banner: View {
+    let compact: Bool, icon: String, title: String, note: String, action: String, color: Color, help: String
+    let act: () -> Void
+    var body: some View {
+        Button(action: act) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                Text(title).fontWeight(.semibold)
+                if !compact, !note.isEmpty { Text(note).opacity(0.85) }
+                Spacer(minLength: 0)
+                Text(action).fixedSize()
+                Image(systemName: "chevron.right").imageScale(.small)
+            }
+            .font(compact ? .system(size: 11) : .callout).lineLimit(1).foregroundStyle(.white)
+            .padding(.horizontal, compact ? 8 : 16).padding(.vertical, compact ? 4 : 8)
+            .background(RoundedRectangle(cornerRadius: compact ? 6 : 0).fill(color))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(help).accessibilityLabel(title + "，" + action)
+    }
+}
+
+/// 有新版本时出现，点击打开下载页面；没有新版本时不占位置
 struct UpdateBanner: View {
     let compact: Bool
     @ObservedObject private var u = Updater.shared
     var body: some View {
         if let v = u.latest {
-            Button { u.download() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.down.circle.fill")
-                    Text("有新版本 \(v)").fontWeight(.semibold)
-                    if !compact { Text("当前 \(Updater.current)").opacity(0.85) }
-                    Spacer(minLength: 0)
-                    Text("去下载")
-                    Image(systemName: "chevron.right").imageScale(.small)
-                }
-                .font(compact ? .system(size: 11) : .callout).lineLimit(1).foregroundStyle(.white)
-                .padding(.horizontal, compact ? 8 : 16).padding(.vertical, compact ? 4 : 8)
-                .background(RoundedRectangle(cornerRadius: compact ? 6 : 0).fill(Color.accentColor))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).help("打开 GitHub 上的下载页面").accessibilityLabel("有新版本 \(v)，去下载")
+            Banner(compact: compact, icon: "arrow.down.circle.fill", title: "有新版本 \(v)", note: "当前 \(Updater.current)", action: "去下载",
+                   color: .accentColor, help: "打开 GitHub 上的下载页面") { u.download() }
+        }
+    }
+}
+
+/// 找不到 Xray 核心时出现，装好 v2rayN 后几秒内自动消失
+struct NoCoreBanner: View {
+    let compact: Bool
+    @ObservedObject private var net = NetStatus.shared
+    var body: some View {
+        if net.coreMissing {
+            Banner(compact: compact, icon: "exclamationmark.triangle.fill", title: XrayCore.missing, note: "", action: "去下载",
+                   color: Color(red: 0.76, green: 0.33, blue: 0), help: "打开 v2rayN 的下载页面") { NSWorkspace.shared.open(Updater.page("2dust/v2rayN")) }
         }
     }
 }

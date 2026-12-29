@@ -2,7 +2,7 @@
 import Foundation
 signal(SIGPIPE, SIG_IGN)
 let online = CommandLine.arguments.count > 2
-if online { XrayCore.binary = URL(fileURLWithPath: CommandLine.arguments[1]) }
+if online { XrayCore.override = URL(fileURLWithPath: CommandLine.arguments[1]) }
 var bad = 0
 func check(_ n: String, _ ok: Bool, _ x: String = "") { print(ok ? "PASS" : "FAIL", n, x); if !ok { bad += 1 } }
 func err(_ l: String) -> String? { do { try XrayCore.validate(l); return nil } catch { return error.localizedDescription } }

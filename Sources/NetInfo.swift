@@ -155,6 +155,8 @@ final class NetStatus: ObservableObject {
     /// 本机网络是否可用，不经过代理
     enum Link: Equatable, Sendable { case unknown, noInterface, unreachable, online }
     @Published private(set) var link = Link.unknown
+    /// 这台电脑上没有 Xray 核心，测不了
+    @Published var coreMissing = XrayCore.binary == nil
     @Published private(set) var v2rayNRunning = V2rayN.running()
     var networkCheck: Check { .network(link) }
     var tunCheck: Check { .tun(running: v2rayNRunning, v2rayN) }
@@ -207,6 +209,7 @@ final class NetStatus: ObservableObject {
         RunLoop.main.add(t, forMode: .common); return t
     }
     private func followV2rayN() {
+        let none = XrayCore.binary == nil; if none != coreMissing { coreMissing = none }
         let on = V2rayN.running(); if on != v2rayNRunning { v2rayNRunning = on }
         let d = (try? FileManager.default.attributesOfItem(atPath: V2rayN.configFile.path))?[.modificationDate] as? Date
         // TUN 启动、停止时设置文件不一定变，所以网卡也要看

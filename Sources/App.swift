@@ -269,7 +269,7 @@ final class Monitor: ObservableObject {
         if out.values.contains(where: { $0.status != "local_down" }) { sinceSpeed = due ? 1 : sinceSpeed + 1 }
         // 写入时才取运营商：刚启动时首轮测量期间它才查到。网卡变了就不记
         let net = NetStatus.shared.info, isp = net.iface == iface ? net.isp : ""
-        let app = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "", xray = await bg { XrayCore.version }
+        let app = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "", xray = await bg { XrayCore.version() }
         for n in list {
             guard var s = out[n.id], unchanged(n.id) else { continue }
             s.isp = isp; s.app = app; s.xray = xray
@@ -626,6 +626,7 @@ struct ContentView: View {
     @State private var page = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["page"] as? String ?? "home"
     var body: some View {
         VStack(spacing: 0) {
+            NoCoreBanner(compact: false)
             UpdateBanner(compact: false)
             switch page {
             case "monitor": MonitorView(m: m)

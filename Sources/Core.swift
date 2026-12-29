@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SystemConfiguration
 
 struct AppError: LocalizedError { let msg: String; init(_ m: String) { msg = m }; var errorDescription: String? { msg } }
@@ -105,7 +105,8 @@ struct VlessLink {
         default: throw AppError("暂不支持的加密方式：\(sec)")
         }
         stream["sockopt"] = ["interface": interface, "domainStrategy": "UseIPv4"]
-        var user: [String: Any] = ["address": host, "port": port, "id": id, "encryption": v("encryption") ?? "none"]
+        // 用 vnext 这种老写法：各人 v2rayN 里的 Xray 新旧不一，新旧版本都认它
+        var user: [String: Any] = ["id": id, "encryption": v("encryption") ?? "none"]
         if let f = v("flow") { user["flow"] = f }
 
         let cfg: [String: Any] = [
@@ -114,7 +115,7 @@ struct VlessLink {
             "inbounds": [["tag": "in", "listen": "127.0.0.1", "port": socksPort, "protocol": "socks",
                           "settings": ["udp": false]] as [String: Any]],
             "outbounds": [
-                ["tag": "proxy", "protocol": "vless", "settings": user, "streamSettings": stream] as [String: Any],
+                ["tag": "proxy", "protocol": "vless", "settings": ["vnext": [["address": host, "port": port, "users": [user]] as [String: Any]]], "streamSettings": stream] as [String: Any],
                 ["tag": "direct", "protocol": "freedom",
                  "streamSettings": ["sockopt": ["interface": interface]]] as [String: Any],
             ],
@@ -249,7 +250,20 @@ enum Net {
 // MARK: - Xray 子进程
 
 final class XrayCore {
-    static var binary = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/proxymonitor-core")
+    static let missing = "没找到 Xray 核心，请先安装 v2rayN 客户端"
+    /// 只用于测试
+    nonisolated(unsafe) static var override: URL?
+    /// 本程序不带 Xray，用这台电脑上 v2rayN 的。每次都重新找，装好 v2rayN 后不用重启本程序
+    static var binary: URL? { (override.map { [$0] } ?? candidates()).first { FileManager.default.isExecutableFile(atPath: $0.path) } }
+    /// 依次为：v2rayN 正在用的（会随它更新）、v2rayN 安装包里自带的、Homebrew 装的
+    private static func candidates() -> [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser, inApp = "Contents/MacOS/bin/xray/xray"
+        let apps = [URL(fileURLWithPath: "/Applications/v2rayN.app"), home.appendingPathComponent("Applications/v2rayN.app")]
+            + (NSWorkspace.shared.urlForApplication(withBundleIdentifier: "2dust.v2rayN").map { [$0] } ?? [])
+        return [home.appendingPathComponent("Library/Application Support/v2rayN/bin/xray/xray")] + apps.map { $0.appendingPathComponent(inApp) }
+            + ["/opt/homebrew/bin/xray", "/usr/local/bin/xray"].map { URL(fileURLWithPath: $0) }
+    }
+    private static func found() throws -> URL { guard let b = binary else { throw AppError(missing) }; return b }
     let port: Int, interface: String, link: String
     private let proc = Process()
 
@@ -266,15 +280,25 @@ final class XrayCore {
         for p in live.values where p.isRunning { p.terminate() }
         live = [:]; savePids()
     }
-    /// 核心版本，如 26.11.9；读不到时为空。只运行一次
-    static let version: String = {
+    nonisolated(unsafe) private static var known: (key: String, version: String)?
+    /// 核心版本，如 26.11.9；读不到时为空。v2rayN 更新核心后文件会变，这时才重新读
+    static func version() -> String {
+        guard let b = binary else { return "" }
+        let m = (try? FileManager.default.attributesOfItem(atPath: b.path))?[.modificationDate] as? Date
+        let key = b.path + "|\(m?.timeIntervalSince1970 ?? 0)"
+        if let k = lock.withLock({ known }), k.key == key { return k.version }
+        let v = readVersion(b)
+        lock.withLock { known = (key, v) }
+        return v
+    }
+    private static func readVersion(_ b: URL) -> String {
         let p = Process(), o = Pipe()
-        p.executableURL = binary; p.arguments = ["version"]
+        p.executableURL = b; p.arguments = ["version"]
         p.standardOutput = o; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return "" }
         let t = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
         return parseVersion(t)
-    }()
+    }
     static func parseVersion(_ t: String) -> String {
         let w = t.split(whereSeparator: \.isWhitespace)
         return w.count > 1 && w[0] == "Xray" ? String(w[1]) : ""
@@ -288,7 +312,7 @@ final class XrayCore {
         // 配置走标准输入，不把节点密钥写到临时文件
         let cfg = try VlessLink(link).xrayConfig(socksPort: p, interface: interface)
         let stdin = Pipe()
-        proc.executableURL = Self.binary
+        proc.executableURL = try Self.found()
         proc.arguments = ["run", "-c", "stdin:"]
         proc.standardInput = stdin
         proc.standardOutput = FileHandle.nullDevice
@@ -303,7 +327,7 @@ final class XrayCore {
             try stdin.fileHandleForWriting.close()
         } catch { stop(); throw error }
         for _ in 0..<50 {
-            if !proc.isRunning { stop(); throw AppError("Xray 核心启动失败") }
+            if !proc.isRunning { stop(); throw AppError("Xray 核心启动失败，可以试试把 v2rayN 和它的 Xray 核心更新到最新") }
             if Net.tcpPing("127.0.0.1", p, iface: nil, timeoutMs: 200) != nil { return }
             usleep(100_000)
         }
@@ -317,7 +341,7 @@ final class XrayCore {
     static func validate(_ link: String) throws {
         let cfg = try VlessLink(link).xrayConfig(socksPort: 10000, interface: Net.primaryInterface() ?? "en0")
         let p = Process(), i = Pipe(), o = Pipe()
-        p.executableURL = binary; p.arguments = ["run", "-test", "-c", "stdin:"]
+        p.executableURL = try found(); p.arguments = ["run", "-test", "-c", "stdin:"]
         p.standardInput = i; p.standardOutput = o; p.standardError = o
         try p.run()
         try i.fileHandleForWriting.write(contentsOf: cfg); try i.fileHandleForWriting.close()
@@ -519,12 +543,25 @@ enum Files {
         try JSONEncoder().encode(n).write(to: nodes, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: nodes.path)
     }
-    /// 上次若异常退出，清掉遗留的核心进程（只认本 App 自带的那个程序）
+    /// 进程的启动参数，不含程序名；读不到时为空
+    static func arguments(_ pid: Int32) -> [String] {
+        var mib = [CTL_KERN, KERN_PROCARGS2, pid], n = 0
+        guard sysctl(&mib, 3, nil, &n, nil, 0) == 0, n > 4 else { return [] }
+        var b = [UInt8](repeating: 0, count: n)
+        guard sysctl(&mib, 3, &b, &n, nil, 0) == 0, n > 4 else { return [] }
+        // 格式：参数个数（4 字节）、程序路径、若干个 0、各个参数以 0 结尾
+        let argc = Int(b[0]) | Int(b[1]) << 8, body = b[4..<n]
+        guard let end = body.firstIndex(of: 0), let start = body[end...].firstIndex(where: { $0 != 0 }) else { return [] }
+        return body[start...].split(separator: 0, maxSplits: argc, omittingEmptySubsequences: false).prefix(argc).dropFirst().map { String(decoding: $0, as: UTF8.self) }
+    }
+    /// 上次若异常退出，清掉遗留的核心进程。
+    /// v2rayN 用的是同一个程序文件，进程号又可能被重复使用，所以还要看启动参数：本程序从标准输入读配置，v2rayN 从文件读
     static func reapOrphans() {
         guard let t = try? String(contentsOf: pids, encoding: .utf8) else { return }
         for pid in t.split(separator: "\n").compactMap({ Int32($0) }) {
             var b = [CChar](repeating: 0, count: 4096)
-            if proc_pidpath(pid, &b, 4096) > 0, String(cString: b) == XrayCore.binary.path { kill(pid, SIGTERM) }
+            if proc_pidpath(pid, &b, 4096) > 0, ["xray", "proxymonitor-core", XrayCore.override?.lastPathComponent].contains(URL(fileURLWithPath: String(cString: b)).lastPathComponent),
+               arguments(pid) == ["run", "-c", "stdin:"] { kill(pid, SIGTERM) }
         }
         try? FileManager.default.removeItem(at: pids)
     }

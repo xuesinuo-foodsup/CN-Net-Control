@@ -24,7 +24,7 @@ import Foundation
     }
 
     @MainActor static func main() async {
-        XrayCore.binary = URL(fileURLWithPath: CommandLine.arguments[1])
+        XrayCore.override = URL(fileURLWithPath: CommandLine.arguments[1])
         switch CommandLine.arguments[2] {
         case "caffeinate":
             let m = Monitor(), ids = m.nodes.map(\.id)
@@ -279,9 +279,14 @@ import Foundation
             let names = Check.all(Monitor.shared, s, nil); check("五个灯的顺序和短名", names.map(\.short) == ["Tun", "IPv6", "网络", "延迟", "良率"] && names.map(\.short) == MenuBar.lights.map(\.name))
             Monitor.shared.shutdown()
         case "missing":
-            XrayCore.binary = URL(fileURLWithPath: "/nonexistent/core")
+            XrayCore.override = URL(fileURLWithPath: "/nonexistent/core")
             let m = Monitor(); await round(m)
             let r = rows(), d = Stats.lastDays(1), s = try! Stats.load(from: d.0, to: d.1).nodes
+            check("没找到核心：说明原因，不启动", XrayCore.binary == nil && XrayCore.version().isEmpty && r.allSatisfy { $0[13] == XrayCore.missing } && NetStatus.shared.coreMissing)
+            check("没找到核心时添加节点也说明原因", await !m.add("vless://11111111-2222-3333-4444-555555555555@c.example.com:443?security=tls") && m.notice == XrayCore.missing)
+            XrayCore.override = nil; let auto = XrayCore.binary
+            check("自动找到本机 v2rayN 的核心", auto?.path.contains("v2rayN") == true && !XrayCore.version().isEmpty, "\(auto?.lastPathComponent ?? "") \(XrayCore.version())")
+            await wait(3.5); check("装好后几秒内横幅消失", !NetStatus.shared.coreMissing)
             check("程序自身出错不算断连", r.count == 2 && r.allSatisfy { $0[4] == "app_error" } && s.allSatisfy { $0.drops == 0 && $0.tests == 0 })
             m.shutdown()
         case "orphan":
@@ -291,6 +296,16 @@ import Foundation
             check("核心启动途中停止，不残留", cores == 0 && rows().isEmpty, "\(cores)")
             m.setAll(true); m.nextRun = Date(); while m.busy { await wait(0.01) }; m.tick(); while cores == 0 { await wait(0.003) }
             m.shutdown(); await wait(0.5); check("核心启动途中退出，不残留", cores == 0, "\(cores)")
+            // 模拟上次崩溃：只结束从标准输入读配置的，v2rayN 那种从文件读配置的不动
+            let cfg = FileManager.default.temporaryDirectory.appendingPathComponent("pm-\(UUID().uuidString).json"); defer { try? FileManager.default.removeItem(at: cfg) }
+            let conf = try! VlessLink(m.nodes[0].link).xrayConfig(socksPort: Net.freePort()!, interface: "en0"); try! conf.write(to: cfg)
+            func run(_ a: [String]) -> (Process, Pipe) { let p = Process(), i = Pipe(); p.executableURL = XrayCore.override; p.arguments = a; p.standardInput = i; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice; try! p.run(); return (p, i) }
+            let mine = run(["run", "-c", "stdin:"]), other = run(["run", "-c", cfg.path]); await wait(0.8)
+            check("读到进程参数", Files.arguments(mine.0.processIdentifier) == ["run", "-c", "stdin:"] && Files.arguments(other.0.processIdentifier) == ["run", "-c", cfg.path])
+            try! "\(mine.0.processIdentifier)\n\(other.0.processIdentifier)".write(to: Files.pids, atomically: true, encoding: .utf8)
+            Files.reapOrphans(); await wait(0.8)
+            check("清理遗留进程，不误伤 v2rayN 的核心", !mine.0.isRunning && other.0.isRunning)
+            other.0.terminate(); other.0.waitUntilExit()
         case "toggle":
             let m = Monitor(), id = m.nodes[0].id, name = m.nodes[0].name
             m.nextRun = Date(); m.tick(); while cores < 2 { await wait(0.01) }; await wait(0.2)
