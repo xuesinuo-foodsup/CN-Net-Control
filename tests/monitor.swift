@@ -57,6 +57,9 @@ import Foundation
             check("不抢焦点、窗口透明", p.styleMask.contains(.nonactivatingPanel) && !p.canBecomeMain && !p.isOpaque && !p.hidesOnDeactivate)
             check("尺寸紧凑", p.frame.width == FloatingView.width && p.frame.height > 40 && p.frame.height < 180, "\(p.frame.size)")
             check("默认完整显示在屏幕内", NSScreen.screens.contains { $0.frame.contains(p.frame) })
+            func trackers(_ v: NSView) -> [HoverX.Tracker] { (v as? HoverX.Tracker).map { [$0] } ?? v.subviews.flatMap(trackers) }
+            let tr = trackers(p.contentView!)
+            check("悬停在后台也响应，且不挡拖动", tr.count == 2 && tr.allSatisfy { t in t.hitTest(.zero) == nil && t.bounds.width > 20 && t.trackingAreas.contains { $0.options.isSuperset(of: [.activeAlways, .mouseMoved]) } }, "\(tr.map(\.bounds.size))")
             // 向窗口自身发送模拟点击，不动用户的鼠标
             func click(_ x: CGFloat) async {
                 let at = NSPoint(x: p.frame.width - x, y: p.frame.height - 16)
@@ -237,6 +240,11 @@ import Foundation
             check("延迟图纵轴：200 在正中，800 及以上在顶端", [0, 100, 200, 500, 800, 5000].map(Spark.delayHeight) == [0, 0.25, 0.5, 0.75, 1, 1])
             let marks = Spark.points(["ok", "fail", "local_down", "partial"].map { var s = Sample(); s.status = $0; if $0 == "ok" { s.delayMs = 90 }; return s }, \.delayMs)
             check("折线图：只有本机断网标为灰线", marks.map(\.localDown) == [false, false, true, false] && marks.map { $0.value == nil } == [false, true, true, true])
+            let noon = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 12, minute: 5))!
+            func lb(_ v: Double?, _ st: String, _ unit: String = "ms", _ ago: Double = 0) -> String { Spark.label(.init(slot: 0, value: v, time: noon.addingTimeInterval(-ago), status: st), unit: unit, now: noon) }
+            check("悬停提示文字", lb(917.4, "ok") == "12:05  917 ms" && lb(35.25, "ok", "Mbps", 86400).hasPrefix("03-09 12:05  35.") && lb(nil, "fail") == "12:05  断连" && lb(nil, "local_down") == "12:05  本机断网" && lb(nil, "partial") == "12:05  没测到")
+            let dots = [Spark.Point(slot: 0, value: 1), .init(slot: 120, value: 2), .init(slot: 239, value: 3)]
+            check("悬停取最近的点", [-5, 1, 90, 150, 241, 300].map { Spark.nearest(dots, x: $0, width: 241)?.slot } == [0, 0, 120, 120, 239, 239] && Spark.nearest([], x: 1, width: 10) == nil)
             let cl = Clarity.allCases
             check("透明度五档，默认同以前，越往后越透", cl.count == 5 && Clarity.standard.blur == 0.7 && zip(cl, cl.dropFirst()).allSatisfy { $0.blur >= $1.blur } && cl.map(\.name).first == "不透明" && Clarity(stored: 0) == .medium && Clarity(stored: 5) == .highest)
             // v2rayN 刚打开：设置里 TUN 开着，但虚拟网卡还没建立（用一个本机不会有的网段模拟）

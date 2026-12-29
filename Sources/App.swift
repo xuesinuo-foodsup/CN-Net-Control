@@ -287,20 +287,79 @@ final class Monitor: ObservableObject {
 
 // MARK: - 界面
 
+/// 报告鼠标在视图里的横坐标，移开时为 nil。
+/// 不用 SwiftUI 自带的悬停：悬浮窗不抢焦点，App 在后台时也要能响应。不接收点击，拖动窗口和右键菜单照常
+struct HoverX: NSViewRepresentable {
+    let report: (CGFloat?) -> Void
+    final class Tracker: NSView {
+        var report: (CGFloat?) -> Void = { _ in }
+        private var token: NSObjectProtocol?
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        }
+        override func hitTest(_ p: NSPoint) -> NSView? { nil }
+        override func mouseEntered(with e: NSEvent) { mouseMoved(with: e) }
+        override func mouseMoved(with e: NSEvent) { report(convert(e.locationInWindow, from: nil).x) }
+        override func mouseExited(with e: NSEvent) { report(nil) }
+        /// 窗口被收起时收不到移开事件，要自己清掉，免得再打开时还留着
+        override func viewDidMoveToWindow() {
+            if let token { NotificationCenter.default.removeObserver(token) }
+            token = window.map { w in
+                NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { [weak self, weak w] _ in
+                    MainActor.assumeIsolated { if w?.occlusionState.contains(.visible) == false { self?.report(nil) } }
+                }
+            }
+        }
+        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+    }
+    func makeNSView(context: Context) -> Tracker { let v = Tracker(); v.report = report; return v }
+    func updateNSView(_ v: Tracker, context: Context) { v.report = report }
+}
+
+/// 把提示放在图的上方，水平跟着 x 走；不超出图的右边，太窄时向左伸出
+private struct AboveAt: Layout {
+    let x: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for s in subviews {
+            let z = s.sizeThatFits(.unspecified)
+            s.place(at: CGPoint(x: b.minX + min(max(x - z.width / 2, 0), b.width - z.width), y: b.minY - z.height - 1), proposal: .unspecified)
+        }
+    }
+}
+
 /// 折线图。横轴共 Monitor.keep 格，每格一轮测量，最右边是最近一轮；两张图用同样的格子，所以时间区间一致
 struct Spark: View {
     /// value 为空画竖线：localDown 是本机断网，灰色；其余是线路的问题，红色
-    struct Point: Equatable { let slot: Int; let value: Double?; var localDown = false }
+    struct Point: Equatable { let slot: Int; let value: Double?; var localDown = false; var time = Date.distantPast; var status = "ok" }
+    /// 离横坐标 x 最近的一个点
+    static func nearest(_ p: [Point], x: CGFloat, width: CGFloat) -> Point? {
+        let slot = (x - 1) / max(width - 2, 1) * CGFloat(Monitor.keep - 1)
+        return p.min { abs(CGFloat($0.slot) - slot) < abs(CGFloat($1.slot) - slot) }
+    }
+    /// 悬停提示：时间和数值，没有数值时说明原因。不是今天的带上日期
+    static func label(_ p: Point, unit: String, now: Date = Date()) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = Calendar.current.isDate(p.time, inSameDayAs: now) ? "HH:mm" : "MM-dd HH:mm"
+        let v = p.value.map { String(format: unit == "ms" ? "%.0f " : "%.1f ", $0) + unit }
+            ?? ["fail": "断连", "local_down": "本机断网", "app_error": "监控程序出错"][p.status] ?? "没测到"
+        return f.string(from: p.time) + "  " + v
+    }
     let points: [Point]; let color: Color; let height: CGFloat
     /// 数值对应的高度，0 为底、1 为顶。不给时按最大值自动缩放
     var scale: ((Double) -> Double)?
     /// 在这个数值处画一条横虚线，要与 scale 一起用
     var guide: Double?
+    var unit = ""
+    /// 鼠标所在的横坐标
+    @State private var hover: CGFloat?
     /// 延迟的纵轴：0–200 ms 占下半，200–800 ms 占上半，两段各自均匀；超过 800 ms 画在顶端
     static func delayHeight(_ ms: Double) -> Double { ms <= 200 ? max(ms, 0) / 400 : min(0.5 + (ms - 200) / 1200, 1) }
     /// 把历史里符合条件的轮次放到对应的格子
     static func points(_ h: [Sample], _ value: KeyPath<Sample, Double?>, where on: (Sample) -> Bool = { _ in true }) -> [Point] {
-        h.enumerated().compactMap { i, s in on(s) ? Point(slot: Monitor.keep - h.count + i, value: s[keyPath: value], localDown: s.status == "local_down") : nil }
+        h.enumerated().compactMap { i, s in on(s) ? Point(slot: Monitor.keep - h.count + i, value: s[keyPath: value], localDown: s.status == "local_down", time: s.time, status: s.status) : nil }
     }
     var body: some View {
         Canvas { ctx, size in
@@ -324,8 +383,29 @@ struct Spark: View {
                 }
             }
             ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            if let hover, let q = Self.nearest(points, x: hover, width: size.width) {
+                let x = 1 + (size.width - 2) * CGFloat(q.slot) / CGFloat(Monitor.keep - 1)
+                ctx.fill(Path(CGRect(x: x - 0.5, y: 0, width: 1, height: size.height)), with: .color(.primary.opacity(0.5)))
+                if let v = q.value {
+                    let y = scale.map { 1 + (size.height - 2) * (1 - $0(v)) } ?? size.height * (1 - v / top)
+                    ctx.fill(Path(ellipseIn: CGRect(x: x - 3, y: y - 3, width: 6, height: 6)), with: .color(color))
+                }
+            }
         }
         .frame(height: height)
+        .overlay { HoverX { if hover != $0 { hover = $0 } } }
+        .overlay {
+            GeometryReader { g in
+                if let hover, let q = Self.nearest(points, x: hover, width: g.size.width) {
+                    AboveAt(x: 1 + (g.size.width - 2) * CGFloat(q.slot) / CGFloat(Monitor.keep - 1)) {
+                        Text(Self.label(q, unit: unit)).font(.system(size: height < 30 ? 10 : 11, weight: .medium)).monospacedDigit().fixedSize()
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: .windowBackgroundColor)))
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.2)))
+                    }
+                }
+            }.allowsHitTesting(false)
+        }
     }
 }
 
@@ -336,14 +416,15 @@ struct Metric: View {
     var guide: Double?
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 1 : 4) {
-            Text(title).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary)
+            // 说明只挂在文字上：图上悬停时显示的是数值，两种提示不能叠在一起
+            Text(title).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary).help(help)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value).font(.system(size: compact ? 15 : 24, weight: .semibold)).monospacedDigit()
                 Text(unit).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary)
-            }
-            Spark(points: points, color: color, height: compact ? 24 : 34, scale: scale, guide: guide)
-            Text(detail).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary).monospacedDigit()
-        }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).help(help)
+            }.help(help)
+            Spark(points: points, color: color, height: compact ? 24 : 34, scale: scale, guide: guide, unit: unit)
+            Text(detail).font(compact ? .system(size: 9) : .caption).foregroundStyle(.secondary).monospacedDigit().help(help)
+        }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
