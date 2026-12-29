@@ -62,7 +62,7 @@ import SwiftUI
         c.sizingOptions = .minSize; c.sceneBridgingOptions = .toolbars
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.contentViewController = c
-        w.title = "CN Net Control"; w.toolbarStyle = .unified
+        w.title = "VLESS Net Control"; w.toolbarStyle = .unified
         w.isReleasedWhenClosed = false; w.isRestorable = false; w.delegate = self
         w.setContentSize(NSSize(width: 860, height: 720)); w.center()
         if !Files.testing { w.setFrameAutosaveName("main") }   // 自动保存只能写进正式设置
@@ -77,7 +77,7 @@ import SwiftUI
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true
         p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false; p.isExcludedFromWindowsMenu = true
-        p.title = "CN Net Control 悬浮窗"
+        p.title = "VLESS Net Control 悬浮窗"
         p.layoutIfNeeded()
         // 默认在主屏右上角；上次的位置若已不在任何屏幕上（例如拔了外接屏）也回到默认
         let v = NSScreen.main?.visibleFrame ?? .zero
