@@ -5,7 +5,7 @@
 macOS 桌面客户端：每分钟测一次各 VLESS 节点的延迟，每 30 分钟测一次下载速度，写入本地 CSV。
 
 - 安装包不带 Xray 核心，用这台电脑上 v2rayN 的，依次找：v2rayN 的数据目录、v2rayN.app 里自带的、Homebrew 装的。都没有时窗口顶部提示先安装 v2rayN，装好后几秒内自动恢复。每个节点一个独立进程，出站绑定物理网卡，不经过 v2rayN（含 TUN），v2rayN 开关与否都能测。
-- 环境：Apple 芯片、macOS 14 以上、Xcode 命令行工具；运行时需装有 v2rayN
+- 环境：macOS 14 以上，Apple 芯片和 Intel 通用（Intel 未在真机上验证）、Xcode 命令行工具；运行时需装有 v2rayN
 - 编译：`./build.sh`，产物在 `build/`；打包 DMG：`./package.sh`，产物在 `dist/`；安装：先退出 App、删掉旧的，再 `ditto "build/CN Net Control.app" ~/Applications/"CN Net Control.app"`
 - 安装包不含任何节点，首次打开时列表为空。
 - 首页的公网 IP 直连查询 ipv4/ipv6.ddnspod.com，失败时用 www.cloudflare.com；运营商直连查询 myip.ipip.net，失败时用 whois.pconline.com.cn，都查不到时每分钟重试；每 30 分钟，以及换网、唤醒、切到前台时刷新。

@@ -1,11 +1,11 @@
 #!/bin/bash
-# 把 build/ 里的 App 打成 dist/ 下的 DMG（Apple 芯片）
+# 把 build/ 里的 App 打成 dist/ 下的 DMG（Apple 芯片和 Intel 通用）
 set -euo pipefail
 cd "$(dirname "$0")"
 S=$(mktemp -d); trap 'rm -rf "$S"' EXIT
 ditto "build/CN Net Control.app" "$S/CN Net Control.app"; ln -s /Applications "$S/Applications"
 mkdir -p dist; chmod 700 dist
 V=$(plutil -extract CFBundleShortVersionString raw "build/CN Net Control.app/Contents/Info.plist")
-OUT="dist/CN-Net-Control-$V-arm64.dmg"
+OUT="dist/CN-Net-Control-$V-universal.dmg"
 hdiutil create -quiet -ov -volname "CN Net Control" -srcfolder "$S" -format UDZO "$OUT"
 ls -lh dist
