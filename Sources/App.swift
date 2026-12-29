@@ -289,15 +289,16 @@ final class Monitor: ObservableObject {
 
 /// 折线图。横轴共 Monitor.keep 格，每格一轮测量，最右边是最近一轮；两张图用同样的格子，所以时间区间一致
 struct Spark: View {
-    struct Point: Equatable { let slot: Int; let value: Double? }
+    /// value 为空画竖线：localDown 是本机断网，灰色；其余是线路的问题，红色
+    struct Point: Equatable { let slot: Int; let value: Double?; var localDown = false }
     let points: [Point]; let color: Color; let height: CGFloat
     /// 数值对应的高度，0 为底、1 为顶。不给时按最大值自动缩放
     var scale: ((Double) -> Double)?
-    /// 延迟的纵轴：0–200 ms 占下半，200–800 ms 占上半，两段各自均匀；超过 800 ms 画在顶端。分界与延迟灯的黄、红一致
+    /// 延迟的纵轴：0–200 ms 占下半，200–800 ms 占上半，两段各自均匀；超过 800 ms 画在顶端
     static func delayHeight(_ ms: Double) -> Double { ms <= 200 ? max(ms, 0) / 400 : min(0.5 + (ms - 200) / 1200, 1) }
     /// 把历史里符合条件的轮次放到对应的格子
     static func points(_ h: [Sample], _ value: KeyPath<Sample, Double?>, where on: (Sample) -> Bool = { _ in true }) -> [Point] {
-        h.enumerated().compactMap { i, s in on(s) ? Point(slot: Monitor.keep - h.count + i, value: s[keyPath: value]) : nil }
+        h.enumerated().compactMap { i, s in on(s) ? Point(slot: Monitor.keep - h.count + i, value: s[keyPath: value], localDown: s.status == "local_down") : nil }
     }
     var body: some View {
         Canvas { ctx, size in
@@ -312,7 +313,7 @@ struct Spark: View {
                     drawing = true
                 } else {
                     drawing = false
-                    ctx.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(.red.opacity(0.35)))
+                    ctx.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(q.localDown ? .gray.opacity(0.45) : .red.opacity(0.35)))
                 }
             }
             ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
@@ -368,7 +369,7 @@ struct NodeCharts: View {
         let tested = h.filter(\.tested).compactMap(\.mbps), when = sp.map { clock($0.time) + " 测" } ?? "暂无数据"
         let delay = stats(h.compactMap(\.delayMs)) + range
         FourToOne(spacing: compact ? 10 : 24) {
-            Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: delay, help: delay + "\n纵轴：中间是 200 ms，顶端是 800 ms 及以上",
+            Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: delay, help: delay + "\n纵轴：中间是 200 ms，顶端是 800 ms 及以上\n红色竖线：线路断连或没测到；灰色竖线：本机断网",
                    points: Spark.points(h, \.delayMs), color: .blue, compact: compact, scale: Spark.delayHeight)
             Metric(title: "下载速度", value: sp?.mbps.map { String(format: compact && $0 >= 10 ? "%.0f" : "%.1f", $0) } ?? "–", unit: "Mbps", detail: when,
                    help: stats(tested) + " · 最近一次 " + when, points: Spark.points(h, \.mbps, where: \.tested), color: .teal, compact: compact)

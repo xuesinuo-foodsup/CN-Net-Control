@@ -169,7 +169,7 @@ struct Check: Equatable, Sendable {
         default: break
         }
         guard let d = s.delayMs else { return Check(light: .yellow, detail: "能连通，但没测到延迟") }
-        return Check(light: d < 200 ? .green : d < 800 ? .yellow : .red, detail: String(format: "%.0f ms", d))
+        return Check(light: d < 250 ? .green : d < 800 ? .yellow : .red, detail: String(format: "%.0f ms", d))
     }
     /// statuses 为各条监控中线路的最近状态，nil 表示还没有结果
     static func lines(_ statuses: [String?]) -> Check {

@@ -202,10 +202,10 @@ import Foundation
             check("IPv6 检测四种组合", v6(true, true) == .green && v6(false, false) == .green && v6(true, false) == .red && v6(false, true) == .red)
             check("读不到设置或未联网时不下结论", v6(true, nil) == .none && v6(false, true, "") == .none)
             func d(_ ms: Double?, _ st: String = "ok") -> Light { var s = Sample(); s.delayMs = ms; s.status = st; return Check.delay(s).light }
-            check("延迟分档", d(199.9) == .green && d(200) == .yellow && d(799.9) == .yellow && d(800) == .red && d(nil, "fail") == .red && d(nil, "local_down") == .red)
+            check("延迟分档", d(249.9) == .green && d(250) == .yellow && d(799.9) == .yellow && d(800) == .red && d(nil, "fail") == .red && d(nil, "local_down") == .red)
             func worst(_ v: [(Double?, String)]) -> Check { Check.delay(recent: v.map { var s = Sample(); s.delayMs = $0.0; s.status = $0.1; return s }) }
             check("延迟灯取近 5 分钟最糟", worst([(90, "ok"), (917, "ok"), (300, "ok"), (92, "ok")]) == Check(light: .red, detail: "当前 92 ms，5 分钟内最差 917 ms")
-                && worst([(300, "ok"), (250, "ok"), (92, "ok")]) == Check(light: .yellow, detail: "当前 92 ms，5 分钟内最差 300 ms") && worst([(90, "ok"), (92, "ok")]) == Check(light: .green, detail: "92 ms"))
+                && worst([(300, "ok"), (260, "ok"), (92, "ok")]) == Check(light: .yellow, detail: "当前 92 ms，5 分钟内最差 300 ms") && worst([(90, "ok"), (92, "ok")]) == Check(light: .green, detail: "92 ms"))
             check("延迟灯：断连过为红，没测到为黄，当前最糟时照旧", worst([(nil, "fail"), (92, "ok")]) == Check(light: .red, detail: "当前 92 ms，5 分钟内有断连") && worst([(nil, "partial"), (92, "ok")]).light == .yellow
                 && worst([(92, "ok"), (nil, "fail")]).detail == "断连" && worst([(300, "ok"), (250, "ok")]) == Check(light: .yellow, detail: "250 ms") && worst([]).light == .none
                 && worst([(900, "ok"), (nil, "partial")]).detail == "当前没测到延迟，5 分钟内最差 900 ms")
@@ -235,6 +235,8 @@ import Foundation
             func tn(_ run: Bool, _ on: Bool?) -> Light { Check.tun(running: run, on.map { V2rayN.Settings(tun: $0) }).light }
             check("Tun 灯：没运行、没开都为红，开了为绿", tn(false, true) == .red && tn(false, nil) == .red && tn(true, false) == .red && tn(true, true) == .green && tn(true, nil) == .none)
             check("延迟图纵轴：200 在正中，800 及以上在顶端", [0, 100, 200, 500, 800, 5000].map(Spark.delayHeight) == [0, 0.25, 0.5, 0.75, 1, 1])
+            let marks = Spark.points(["ok", "fail", "local_down", "partial"].map { var s = Sample(); s.status = $0; if $0 == "ok" { s.delayMs = 90 }; return s }, \.delayMs)
+            check("折线图：只有本机断网标为灰线", marks.map(\.localDown) == [false, false, true, false] && marks.map { $0.value == nil } == [false, true, true, true])
             let cl = Clarity.allCases
             check("透明度五档，默认同以前，越往后越透", cl.count == 5 && Clarity.standard.blur == 0.7 && zip(cl, cl.dropFirst()).allSatisfy { $0.blur >= $1.blur } && cl.map(\.name).first == "不透明" && Clarity(stored: 0) == .medium && Clarity(stored: 5) == .highest)
             // v2rayN 刚打开：设置里 TUN 开着，但虚拟网卡还没建立（用一个本机不会有的网段模拟）
