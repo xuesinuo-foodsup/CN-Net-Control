@@ -82,8 +82,11 @@ struct Spark: View {
     private var top: CGFloat { risk == nil ? 0 : stripHeight + 3 }
     private var labelHeight: CGFloat { risk == nil ? 0 : 10 }
 
-    /// 延迟的纵轴：0–200 ms 占下半，200–800 ms 占上半，两段各自均匀；超过 800 ms 画在顶端
-    static func delayHeight(_ ms: Double) -> Double { ms <= 200 ? max(ms, 0) / 400 : min(0.5 + (ms - 200) / 1200, 1) }
+    /// 延迟的纵轴：80 ms 及以下在底端，250 ms（黄灯门槛）在正中，800 ms 及以上在顶端，上下两段各自均匀
+    static func delayHeight(_ ms: Double) -> Double {
+        let low = 80.0, mid = Check.slowMs, high = 800.0
+        return ms <= mid ? max(ms - low, 0) / (mid - low) / 2 : min(0.5 + (ms - mid) / (high - mid) / 2, 1)
+    }
     static func points(_ h: [Sample], _ value: KeyPath<Sample, Double?>, in a: Axis, where on: (Sample) -> Bool = { _ in true }) -> [Point] {
         h.compactMap { $0.time >= a.start && $0.time <= a.end && on($0) ? Point(time: $0.time, value: $0[keyPath: value], status: $0.status) : nil }
     }
@@ -101,13 +104,13 @@ struct Spark: View {
             ?? ["fail": "断连", "local_down": "本机断网", "app_error": "监控程序出错"][p.status] ?? "没测到"
         return clock(p.time, now) + "  " + v
     }
-    /// 鼠标处的提示；今天的图再带上过去 7 天同一时段的情况，还没到的时间只有后者
-    static func tip(_ points: [Point], at t: Date, gap: TimeInterval, unit: String, risk: [RiskBin]?, now: Date = Date()) -> String {
-        let q = nearest(points, t, within: gap)
-        var s = q.map { label($0, unit: unit, now: now) } ?? clock(t, now) + (t > now ? "" : "  没有记录")
-        if let risk, let b = RiskBin.at(q?.time ?? t), risk.indices.contains(b) { s += "  近 7 天：" + risk[b].text }
-        return s
+    /// 鼠标处的提示。timeOnly 只显示时间
+    static func tip(_ points: [Point], at t: Date, gap: TimeInterval, unit: String, timeOnly: Bool, now: Date = Date()) -> String {
+        if timeOnly { return clock(t, now) }
+        return nearest(points, t, within: gap).map { label($0, unit: unit, now: now) } ?? clock(t, now) + "  没有记录"
     }
+    /// 悬停对应的点；今天的图只看时间，不吸附到某次测量
+    private func target(_ t: Date) -> Point? { risk == nil ? Self.nearest(points, t, within: gap) : nil }
 
     /// 把竖线合并成互不重叠的矩形，半透明的颜色才不会越叠越深
     static func bars(_ xs: [CGFloat], minWidth: CGFloat = 1.5) -> [(x: CGFloat, width: CGFloat)] {
@@ -142,7 +145,7 @@ struct Spark: View {
             }
             ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
             if let hover {
-                let t = axis.time(hover, w), q = Self.nearest(points, t, within: gap), x = axis.x(q?.time ?? t, w)
+                let t = axis.time(hover, w), q = target(t), x = axis.x(q?.time ?? t, w)
                 ctx.fill(Path(CGRect(x: x - 0.5, y: 0, width: 1, height: y0 + h)), with: .color(.primary.opacity(0.5)))
                 if let v = q?.value { ctx.fill(Path(ellipseIn: CGRect(x: x - 3, y: y(v) - 3, width: 6, height: 6)), with: .color(color)) }
             }
@@ -153,8 +156,8 @@ struct Spark: View {
             GeometryReader { g in
                 if let hover {
                     let t = axis.time(hover, g.size.width)
-                    AboveAt(x: axis.x(Self.nearest(points, t, within: gap)?.time ?? t, g.size.width)) {
-                        Text(Self.tip(points, at: t, gap: gap, unit: unit, risk: risk)).font(.system(size: height < 30 ? 10 : 11, weight: .medium)).monospacedDigit().fixedSize()
+                    AboveAt(x: axis.x(target(t)?.time ?? t, g.size.width)) {
+                        Text(Self.tip(points, at: t, gap: gap, unit: unit, timeOnly: risk != nil)).font(.system(size: height < 30 ? 10 : 11, weight: .medium)).monospacedDigit().fixedSize()
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: .windowBackgroundColor)))
                             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.2)))
@@ -222,7 +225,7 @@ struct FourToOne: Layout {
     }
 }
 
-private let delayHelp = "\n纵轴：中间是 200 ms，顶端是 800 ms 及以上\n横虚线：250 ms，达到后亮黄灯\n红色竖线：线路断连或没测到；空白：本机断网、电脑睡眠或程序没开"
+private let delayHelp = "\n纵轴：底端是 80 ms 及以下，顶端是 800 ms 及以上\n正中的虚线：250 ms，达到后亮黄灯\n红色竖线：线路断连或没测到；空白：本机断网、电脑睡眠或程序没开"
 private func summary(_ v: [Double]) -> String {
     guard !v.isEmpty else { return "暂无数据" }
     return String(format: "平均 %.0f · 最低 %.0f · 最高 %.0f", v.reduce(0, +) / Double(v.count), v.min()!, v.max()!)
@@ -231,51 +234,60 @@ private func measuredAt(_ s: Sample?) -> String {
     s.map { $0.time.formatted(date: Calendar.current.isDateInToday($0.time) ? .omitted : .abbreviated, time: .shortened) + " 测" } ?? "暂无数据"
 }
 
-/// 主窗口的延迟和下载速度：最近 24 小时，两张图时间区间一致
+/// 主窗口的延迟和下载速度：最近 24 小时，两张图时间区间一致。没开自动测速时只有延迟，铺满整行
 struct NodeCharts: View {
     @ObservedObject var m: Monitor
     let node: Node
     var body: some View {
         let axis = Spark.Axis.last24h(), h = (m.history[node.id] ?? []).filter { $0.time >= axis.start }
-        let last = m.latest(node.id), sp = m.speeds[node.id]?.last
-        let delay = "近 24 小时 " + summary(h.compactMap(\.delayMs))
-        FourToOne(spacing: 24) {
-            Metric(title: "延迟", value: last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: delay, help: delay + delayHelp) {
-                Spark(points: Spark.points(h, \.delayMs, in: axis), axis: axis, color: .blue, height: 34, scale: Spark.delayHeight, guide: Check.slowMs, unit: "ms")
-            }
-            Metric(title: "下载速度", value: sp?.mbps.map { String(format: "%.1f", $0) } ?? "–", unit: "Mbps", detail: measuredAt(sp),
-                   help: "近 24 小时 " + summary(h.compactMap(\.mbps)) + " · 最近一次 " + measuredAt(sp)) {
-                // 每半小时才有一次，漏掉两三次仍连着
-                Spark(points: Spark.points(h, \.mbps, in: axis, where: \.tested), axis: axis, color: .teal, height: 34, gap: 6000, unit: "Mbps")
-            }
+        if m.autoSpeed { FourToOne(spacing: 24) { delay(axis, h); speed(axis, h) } } else { delay(axis, h) }
+    }
+    private func delay(_ axis: Spark.Axis, _ h: [Sample]) -> some View {
+        let text = "近 24 小时 " + summary(h.compactMap(\.delayMs))
+        return Metric(title: "延迟", value: m.latest(node.id)?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: text, help: text + delayHelp) {
+            Spark(points: Spark.points(h, \.delayMs, in: axis), axis: axis, color: .blue, height: 34, scale: Spark.delayHeight, guide: Check.slowMs, unit: "ms")
+        }
+    }
+    private func speed(_ axis: Spark.Axis, _ h: [Sample]) -> some View {
+        let sp = m.speeds[node.id]?.last
+        return Metric(title: "下载速度", value: sp?.mbps.map { String(format: "%.1f", $0) } ?? "–", unit: "Mbps", detail: measuredAt(sp),
+                      help: "近 24 小时 " + summary(h.compactMap(\.mbps)) + " · 最近一次 " + measuredAt(sp)) {
+            // 每半小时才有一次，漏掉两三次仍连着
+            Spark(points: Spark.points(h, \.mbps, in: axis, where: \.tested), axis: axis, color: .teal, height: 34, gap: 6000, unit: "Mbps")
         }
     }
 }
 
-/// 悬浮窗的延迟图：今天 0 点到 24 点，上方对齐过去 7 天的分布，用来估计接下来什么时候会断
+/// 悬浮窗的线路：一行名称和数字，下面是今天 0 点到 24 点的延迟图，上方对齐过去 7 天的分布，用来估计接下来什么时候会断
 struct TodayChart: View {
     @ObservedObject var m: Monitor
-    let node: Node
+    let node: Node, current: Bool
     private func number(_ title: String, _ v: String, _ unit: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
             Text(title).font(.system(size: 9)).foregroundStyle(.secondary)
             Text(v).font(.system(size: 15, weight: .semibold)).monospacedDigit()
             Text(unit).font(.system(size: 9)).foregroundStyle(.secondary)
-        }
+        }.fixedSize()
     }
     var body: some View {
         let axis = Spark.Axis.today(), h = (m.history[node.id] ?? []).filter { $0.time >= axis.start }
-        let last = m.latest(node.id), sp = m.speeds[node.id]?.last, today = "今日 " + summary(h.compactMap(\.delayMs))
+        let last = m.latest(node.id), sp = m.speeds[node.id]?.last
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                number("延迟", last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", "ms")
-                number("下载", sp?.mbps.map { String(format: $0 >= 10 ? "%.0f" : "%.1f", $0) } ?? "–", "Mbps")
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(node.name).font(.system(size: 11, weight: .semibold)).help(node.name)
+                    if current { Text("当前").font(.system(size: 9)).foregroundStyle(.secondary).fixedSize() }
+                }.layoutPriority(1)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    number("延迟", last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", "ms")
+                    if m.autoSpeed { number("下载", sp?.mbps.map { String(format: $0 >= 10 ? "%.0f" : "%.1f", $0) } ?? "–", "Mbps").help("最近一次 " + measuredAt(sp)) }
+                }.layoutPriority(2)
+                    .help("今日 " + summary(h.compactMap(\.delayMs)) + delayHelp + "\n上方一行：过去 7 天同一时刻，红色为断连、橙色为高延迟（250 ms 以上或没测到），越高越频繁")
                 Spacer(minLength: 0)
-                Text(measuredAt(sp)).font(.system(size: 9)).foregroundStyle(.secondary).help("最近一次测速的时间")
-            }.help(today + delayHelp + "\n上方一行：过去 7 天同一时刻，红色为断连、橙色为高延迟（250 ms 以上或没测到），越高越频繁")
+                if let e = last?.error, !e.isEmpty { Text(e).font(.system(size: 9)).help(e) }
+            }
             Spark(points: Spark.points(h, \.delayMs, in: axis), axis: axis, color: .blue, height: 28, scale: Spark.delayHeight, guide: Check.slowMs, unit: "ms",
                   risk: m.risks[node.serverKey] ?? RiskBin.empty)
-            Text(today).font(.system(size: 9)).foregroundStyle(.secondary).monospacedDigit()
         }.lineLimit(1)
     }
 }

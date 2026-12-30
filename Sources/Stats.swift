@@ -41,16 +41,6 @@ struct RiskBin: Equatable, Sendable {
     static let minutes = 10, count = 1440 / minutes
     static let empty = [RiskBin](repeating: RiskBin(), count: count)
     var tests = 0, down = 0, slow = 0
-    static func at(_ t: Date) -> Int? {
-        let c = Calendar.current.dateComponents([.hour, .minute], from: t)
-        return c.hour.flatMap { h in c.minute.map { (h * 60 + $0) / minutes } }
-    }
-    var text: String {
-        guard tests > 0 else { return "没有数据" }
-        func p(_ n: Int) -> String { let v = Double(n) / Double(tests) * 100; return v < 1 ? "<1%" : String(format: "%.0f%%", v) }
-        let s = [down > 0 ? "断连 " + p(down) : nil, slow > 0 ? "高延迟 " + p(slow) : nil].compactMap { $0 }
-        return s.isEmpty ? "正常" : s.joined(separator: "，")
-    }
 }
 
 struct Report: Equatable, Sendable { var nodes: [NodeStats] = [], pairs: [PairStats] = [] }

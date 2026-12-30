@@ -238,7 +238,8 @@ final class NetStatus: ObservableObject {
             // 公网 IP 没变，运营商就没变，偶尔查询失败时沿用
             if n.isp.isEmpty, !n.v4Public.isEmpty, n.v4Public == info.v4Public { n.isp = info.isp }
             info = n; updated = Date(); loading = false
-            if n.isp.isEmpty, !n.iface.isEmpty { refresh(after: 60) }   // 没查到运营商，日志会缺这一项，一分钟后再试
+            // 没查到运营商日志会缺一项，没测出是否泄露 IPv6 灯会一直黄着，都在一分钟后再试
+            if !n.iface.isEmpty, n.isp.isEmpty || (tun && !n.v6Local.isEmpty && n.leak == .unknown) { refresh(after: 60) }
         }
     }
 }

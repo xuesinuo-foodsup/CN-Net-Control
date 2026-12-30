@@ -214,7 +214,7 @@ import Foundation
             check("公网 IPv6 判断", NetInfo.isGlobalV6("240e:3b7::1") && !NetInfo.isGlobalV6("fe80::1") && !NetInfo.isGlobalV6("fd00::1") && !NetInfo.isGlobalV6("2::1"))
             // 检测规则
             func v6(_ has: Bool, _ on: Bool?, _ iface: String = "en0") -> Light {
-                var n = NetInfo(); n.iface = iface; if has { n.v6Local = "240e::1" }
+                var n = NetInfo(); n.iface = iface; if has { n.v6Local = "240e::1"; n.leak = .safe }
                 return Check.ipv6(n, on.map { V2rayN.Settings(tun: true, ipv6: $0) }).light
             }
             check("IPv6 检测四种组合", v6(true, true) == .green && v6(false, false) == .green && v6(true, false) == .red && v6(false, true) == .red)
@@ -249,10 +249,11 @@ import Foundation
             check("IPv6 泄露：出口与本机同网段才算", leak("2001:db8:1:2:ffff::9") == .leak && leak("2001:db8:1:3::a") == .safe)
             check("IPv6 泄露：没连通时，直连能通才算被拦下", leak(nil) == .safe && leak(nil, false) == .unknown && leak("oops") == .unknown)
             func lk(_ l: K, _ on: Bool = true, tun: Bool = true) -> Light { var n = NetInfo(); n.iface = "en0"; n.v6Local = "2001:db8::1"; n.leak = l; return Check.ipv6(n, V2rayN.Settings(tun: tun, ipv6: on)).light }
-            check("设置正确但实测泄露为红，没有结论时不影响", lk(.leak) == .red && lk(.safe) == .green && lk(.unknown) == .green && lk(.safe, false) == .red && lk(.tunOff, tun: false) == .green)
+            check("有 IPv6：实测没泄露才绿，没结论为黄，泄露为红", lk(.safe) == .green && lk(.unknown) == .yellow && lk(.leak) == .red && lk(.tunOff, tun: false) == .yellow && lk(.safe, tun: false) == .yellow)
+            check("有 IPv6：设置不对一律为红", [K.safe, .unknown, .leak, .tunOff].allSatisfy { lk($0, false) == .red })
             func tn(_ run: Bool, _ on: Bool?) -> Light { Check.tun(running: run, on.map { V2rayN.Settings(tun: $0) }).light }
             check("Tun 灯：没运行、没开都为红，开了为绿", tn(false, true) == .red && tn(false, nil) == .red && tn(true, false) == .red && tn(true, true) == .green && tn(true, nil) == .none)
-            check("延迟图纵轴：200 在正中，800 及以上在顶端", [0, 100, 200, 500, 800, 5000].map(Spark.delayHeight) == [0, 0.25, 0.5, 0.75, 1, 1])
+            check("延迟图纵轴：80 及以下在底端，250 在正中，800 及以上在顶端", [0, 80, 165, 250, 525, 800, 5000].map(Spark.delayHeight) == [0, 0, 0.25, 0.5, 0.75, 1, 1])
             let marks = Spark.points(["ok", "fail", "local_down", "partial"].map { var s = Sample(); s.status = $0; if $0 == "ok" { s.delayMs = 90 }; return s }, \.delayMs, in: .last24h(Date().addingTimeInterval(60)))
             check("折线图：线路问题画红线，本机断网留空", marks.map(\.isBad) == [false, true, false, true] && marks.map { $0.value == nil } == [false, true, true, true])
             let noon = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 12, minute: 5))!
@@ -261,9 +262,8 @@ import Foundation
             let dots = [0.0, 1, 30].map { Spark.Point(time: noon.addingTimeInterval($0 * 60), value: $0) }
             func near(_ min: Double) -> Double? { Spark.nearest(dots, noon.addingTimeInterval(min * 60), within: 150)?.value }
             check("悬停取最近的点，太远算没有记录", near(-1) == 0 && near(0.8) == 1 && near(3) == 1 && near(10) == nil && near(31) == 30)
-            var rk = RiskBin.empty; rk[72] = RiskBin(tests: 20, down: 9, slow: 1); rk[132] = RiskBin(tests: 10)
-            func tip(_ min: Double) -> String { Spark.tip(dots, at: noon.addingTimeInterval(min * 60), gap: 150, unit: "ms", risk: rk, now: noon.addingTimeInterval(1800)) }
-            check("今天的图：过去带上近 7 天，将来只有近 7 天", tip(0) == "12:05  0 ms  近 7 天：断连 45%，高延迟 5%" && tip(10) == "12:15  没有记录  近 7 天：没有数据" && tip(600) == "22:05  近 7 天：正常", tip(600))
+            func tip(_ min: Double, _ only: Bool) -> String { Spark.tip(dots, at: noon.addingTimeInterval(min * 60), gap: 150, unit: "ms", timeOnly: only, now: noon.addingTimeInterval(1800)) }
+            check("主窗口悬停显示时间和数值，悬浮窗只显示时间", tip(0, false) == "12:05  0 ms" && tip(10, false) == "12:15  没有记录" && tip(0, true) == "12:05" && tip(600, true) == "22:05")
             func ver(_ s: String) -> String? { Updater.version(URL(string: "https://github.com/a/b/releases" + s)!) }
             check("从跳转地址取版本号", ver("/tag/v1.26") == "1.26" && ver("/tag/2.0.1") == "2.0.1" && ver("") == nil && ver("/latest") == nil && ver("/tag/nightly") == nil)
             check("版本比较", Updater.isNewer("1.10", than: "1.9") && Updater.isNewer("2", than: "1.99") && Updater.isNewer("1.26.1", than: "1.26") && !Updater.isNewer("1.26", than: "1.26.0") && !Updater.isNewer("1.25", than: "1.26") && !Updater.isNewer("1.26", than: ""))
@@ -308,7 +308,7 @@ import Foundation
             check("整分钟准时开始", t.truncatingRemainder(dividingBy: 60) < 0.3 && rows().allSatisfy { $0[0].contains(":00+") || $0[0].contains(":00-") || $0[0].hasSuffix(":00Z") }, String(format: "晚 %.0f 毫秒", t.truncatingRemainder(dividingBy: 60) * 1000))
             while m.busy { await wait(0.05) }
             m.nextRun = Date().addingTimeInterval(-30); m.tick(); check("错过整分钟时等下一个", !m.busy && m.nextRun! > Date())
-            m.shutdown()
+            m.nextRun = Date().addingTimeInterval(1); m.shutdown(); await wait(1.8); check("退出后不再开始新一轮", !m.busy && caf == 0)
         case "missing":
             XrayCore.override = URL(fileURLWithPath: "/nonexistent/core")
             let m = Monitor(); await round(m)
@@ -356,9 +356,14 @@ import Foundation
             let m = Monitor(); m.nodes.removeLast()
             Net.localCheck = { _ in nil }; let real = Net.primaryInterface(); check("有可用网卡", real != nil)
             Net.localCheck = { _ in 10 }
+            UserDefaults.standard.removeObject(forKey: "autoSpeed"); defer { UserDefaults.standard.removeObject(forKey: "autoSpeed") }
+            check("没设置过就是关闭测速", !Monitor.savedAutoSpeed && !m.autoSpeed)
+            await round(m); check("关闭时只测延迟", rows().count == 1 && rows()[0][9].isEmpty && !rows()[0][13].contains("测速"))
+            m.autoSpeed = true; check("开关会记住", Monitor.savedAutoSpeed)
             for _ in 0..<32 { await round(m) }
             let at = rows().enumerated().filter { !$0.element[9].isEmpty }.map { $0.offset + 1 }
-            check("32 轮里只在第 1、31 轮测速", at == [1, 31] && rows().count == 32, "\(at)")
+            check("打开后下一轮就测，之后每 30 轮一次", at == [2, 32] && rows().count == 33, "\(at)")
+            m.autoSpeed = false; for _ in 0..<2 { await round(m) }; check("再关闭就不测", rows().suffix(2).allSatisfy { $0[9].isEmpty })
             check("日志记下运营商和 Xray 版本", rows().allSatisfy { $0.count == 17 && !$0[16].isEmpty } && !rows().last![14].isEmpty, rows().last!.suffix(3).joined(separator: " / "))
             check("延迟都有值", rows().allSatisfy { !$0[8].isEmpty })
             m.shutdown()

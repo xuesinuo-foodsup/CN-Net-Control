@@ -152,7 +152,7 @@ do {
     }
     let r = Stats.risks([Node(name: "x", link: "vless://\(UUID())@h.com:1"), Node(name: "y", link: "vless://\(UUID())@h.com:2")], now: today, dir: d)
     check("近 7 天分布：不含今天和第 8 天，本机断网不算", r["h.com:1"]?[132] == RiskBin(tests: 6, down: 3, slow: 2), "\(String(describing: r["h.com:1"]?[132]))")
-    check("近 7 天分布：其他时段和没有记录的节点为空", r["h.com:1"]?.filter { $0.tests > 0 }.count == 1 && r["h.com:2"] == RiskBin.empty && RiskBin.at(today) == 54)
+    check("近 7 天分布：其他时段和没有记录的节点为空", r["h.com:1"]?.filter { $0.tests > 0 }.count == 1 && r["h.com:2"] == RiskBin.empty)
 }
 
 if online {

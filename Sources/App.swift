@@ -22,6 +22,14 @@ final class Monitor: ObservableObject {
     }
     private var noticeID = 0
     @Published var nextRun: Date?
+    /// 自动测速，没设置过就是关闭
+    nonisolated static var savedAutoSpeed: Bool { UserDefaults.standard.bool(forKey: "autoSpeed") }
+    @Published var autoSpeed = savedAutoSpeed {
+        didSet {
+            UserDefaults.standard.set(autoSpeed, forKey: "autoSpeed")
+            if autoSpeed, !oldValue { sinceSpeed = Probe.speedEvery }   // 打开后下一轮就测
+        }
+    }
     @Published var sizeMB: Int { didSet { UserDefaults.standard.set(sizeMB, forKey: "sizeMB") } }
     /// 首页和状态栏展示的线路：v2rayN 当前使用的那条；它不在监控中时用第一条
     func shownNode(_ current: String?) -> Node? { active.first { current != nil && (try? VlessLink($0.link).key) == current } ?? active.first }
@@ -63,8 +71,8 @@ final class Monitor: ObservableObject {
         save()
         refreshActivity()
         Task { await restoreHistory(nodes) }
-        // 对齐到整秒，整分钟一到就触发
-        let t = Timer(fire: Date(timeIntervalSince1970: ceil(Date().timeIntervalSince1970)), interval: 0.5, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
+        // 对齐到整秒之后 20 毫秒：正好对齐整秒时，偶尔会早零点几毫秒触发，那就要再等半秒
+        let t = Timer(fire: Date(timeIntervalSince1970: ceil(Date().timeIntervalSince1970) + 0.02), interval: 0.5, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
         RunLoop.main.add(t, forMode: .common); timer = t
     }
 
@@ -172,6 +180,7 @@ final class Monitor: ObservableObject {
         set(id, false); nodes.removeAll { $0.id == id }; history[id] = nil; speeds[id] = nil; save()
     }
     func shutdown() {
+        timer?.invalidate(); nextRun = nil   // 退出途中碰上整分钟，也不再开始新一轮
         XrayCore.stopAll()
         cores = [:]; stopCaffeinate()
     }
@@ -275,8 +284,9 @@ final class Monitor: ObservableObject {
         }
         await recheckLocal()
         let due = sinceSpeed >= Probe.speedEvery
-        let speedNodes = list.filter { out[$0.id]?.status != "local_down" && Probe.needsSpeed(since: sinceSpeed, tested: speeds[$0.id] != nil) }
+        let speedNodes = !autoSpeed ? [] : list.filter { out[$0.id]?.status != "local_down" && Probe.needsSpeed(since: sinceSpeed, tested: speeds[$0.id] != nil) }
         for n in speedNodes {
+            guard autoSpeed else { break }    // 测到一半关掉了
             guard let c = cores[n.id], let base = out[n.id] else { continue }
             let port = c.port
             out[n.id] = await bg { var s = base; Probe.speed(&s, port: port, bytes: size); return s }
@@ -450,13 +460,7 @@ struct MonitorView: View {
             HStack(spacing: 12) {
                 Button("全部开启") { m.setAll(true) }.disabled(m.nodes.allSatisfy(\.enabled))
                 Button("全部停止") { m.setAll(false) }.disabled(m.active.isEmpty)
-                Picker("每次测速下载", selection: $m.sizeMB) {
-                    ForEach([1, 2, 5, 10, 25], id: \.self) { Text("\($0) MB").tag($0) }
-                }.fixedSize()
-                Text(m.active.isEmpty ? "未在监控" : (m.busy ? "正在测量…" : "每分钟测延迟，每 \(Probe.speedEvery) 分钟测速") + String(format: "，约 %.1f GB/天", m.dailyGB))
-                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
                 Spacer()
-                Button("打开日志文件夹") { NSWorkspace.shared.open(Files.logs) }
             }.padding(12)
         }
     }
@@ -473,13 +477,14 @@ struct ContentView: View {
             switch page {
             case "monitor": MonitorView(m: m)
             case "stats": StatsView(m: m)
+            case "settings": SettingsView(m: m)
             default: HomeView(m: m) { page = "monitor" }
             }
         }
         .frame(minWidth: 780, minHeight: 480)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Picker("页面", selection: $page) { Text("首页").tag("home"); Text("监控").tag("monitor"); Text("统计").tag("stats") }
+                Picker("页面", selection: $page) { Text("首页").tag("home"); Text("监控").tag("monitor"); Text("统计").tag("stats"); Text("设置").tag("settings") }
                     .pickerStyle(.segmented).labelsHidden()
             }
         }

@@ -141,8 +141,16 @@ struct Check: Equatable, Sendable {
         guard let s else { return Check(detail: "没有读到 v2rayN 的设置") }
         guard !n.iface.isEmpty else { return Check(detail: "本机未联网") }
         let has = n.ipv6 != .none, off = s.tun ? "" : "（TUN 当前未开启）"
-        if has, s.ipv6, s.tun, n.leak == .leak { return Check(light: .red, detail: "v2rayN 已启用 IPv6，但实测本机真实 IPv6 仍会泄露，请检查 TUN 是否生效") }
-        if has == s.ipv6 { return Check(light: .green, detail: (has ? "本机有 IPv6，v2rayN 已启用" : "本机没有 IPv6，v2rayN 已关闭") + off) }
+        // 有 IPv6 时，设置正确还不够，实测没有泄露才是绿灯
+        if has, s.ipv6 {
+            switch n.leak {
+            case .safe where s.tun: return Check(light: .green, detail: "本机有 IPv6，v2rayN 已启用，实测没有泄露")
+            case .leak where s.tun: break
+            default: return Check(light: .yellow, detail: s.tun ? "v2rayN 已启用 IPv6，还没测出是否泄露" : "v2rayN 已启用 IPv6，但 TUN 未开启，测不了是否泄露")
+            }
+            return Check(light: .red, detail: "v2rayN 已启用 IPv6，但实测本机真实 IPv6 仍会泄露，请检查 TUN 是否生效")
+        }
+        if !has, !s.ipv6 { return Check(light: .green, detail: "本机没有 IPv6，v2rayN 已关闭" + off) }
         return Check(light: .red, detail: (has ? "本机有 IPv6，请在 v2rayN 的 Tun 模式设置中开启「启用 IPv6」"
                                                : "本机没有 IPv6，请在 v2rayN 的 Tun 模式设置中关闭「启用 IPv6」") + off)
     }

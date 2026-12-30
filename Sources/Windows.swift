@@ -138,13 +138,7 @@ struct FloatingView: View {
                 Text(v6.detail).font(.system(size: 10)).fixedSize(horizontal: false, vertical: true)
             }
             if let n = node {
-                HStack(spacing: 5) {
-                    Text(n.name).font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                    if net.isCurrent(n) { Text("当前").font(.system(size: 9)).foregroundStyle(.secondary) }
-                    Spacer(minLength: 0)
-                    if let e = m.latest(n.id)?.error, !e.isEmpty { Text(e).font(.system(size: 9)).lineLimit(1) }
-                }
-                TodayChart(m: m, node: n)
+                TodayChart(m: m, node: n, current: net.isCurrent(n))
             } else { Text("没有正在监控的线路").font(.system(size: 11)).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)

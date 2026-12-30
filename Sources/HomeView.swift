@@ -5,12 +5,7 @@ import Combine
 struct HomeView: View {
     @ObservedObject var m: Monitor
     @ObservedObject var net = NetStatus.shared
-    @ObservedObject private var updater = Updater.shared
     let openMonitor: () -> Void
-    @AppStorage(MenuBar.delayKey) private var showDelay = true
-    @AppStorage(MenuBar.speedKey) private var showSpeed = true
-    @AppStorage(MenuBar.ispKey) private var showISP = true
-    @AppStorage(Clarity.key) private var clarity = Clarity.standard.rawValue
 
     var body: some View {
         let node = m.shownNode(net.v2rayN?.currentKey)
@@ -29,7 +24,6 @@ struct HomeView: View {
                 }.card()
                 line(node)
                 network
-                settings
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -118,65 +112,6 @@ struct HomeView: View {
             Text(v).foregroundStyle(color).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75).textSelection(.enabled).help(v)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
-
-    // MARK: 设置
-
-    private var settings: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("设置").font(.headline)
-                Spacer()
-                LoginToggle().toggleStyle(.switch).controlSize(.small)
-            }
-            VStack(spacing: 8) {
-                setting("状态栏数值") {
-                    Chip(name: "延迟", on: showDelay) { showDelay.toggle() }
-                    Chip(name: "下载速度", on: showSpeed) { showSpeed.toggle() }
-                    Chip(name: "运营商", on: showISP) { showISP.toggle() }
-                }
-                setting("状态栏指示灯") { ForEach(MenuBar.lights, id: \.key) { LightChip(name: $0.name, key: $0.key) } }
-                setting("悬浮窗透明度") {
-                    ForEach(Clarity.allCases, id: \.rawValue) { c in Chip(name: c.name, on: Clarity(stored: clarity) == c) { clarity = c.rawValue } }
-                }
-                setting("版本") {
-                    Text(Updater.current).monospacedDigit()
-                    Text(updater.summary).foregroundStyle(updater.outcome == .failed && !updater.checking ? Color.red : Color.secondary).monospacedDigit().lineLimit(1)
-                    Spacer(minLength: 0)
-                    Button("检查更新") { Task { await updater.check() } }.disabled(updater.checking)
-                }.frame(height: 26)
-            }
-        }.card()
-    }
-    /// 一行设置：左边是名称，右边的选项等宽铺满
-    private func setting<C: View>(_ title: String, @ViewBuilder _ options: () -> C) -> some View {
-        HStack(spacing: 8) {
-            Text(title).foregroundStyle(.secondary).frame(width: 96, alignment: .leading)
-            options()
-        }
-    }
-}
-
-/// 设置里统一的选项按钮：选中为强调色，高度固定、宽度均分
-private struct Chip: View {
-    let name: String, on: Bool, act: () -> Void
-    var body: some View {
-        Button(action: act) {
-            Text(name).font(.callout.weight(on ? .medium : .regular)).lineLimit(1)
-                .foregroundStyle(on ? Color.accentColor : Color.primary)
-                .frame(maxWidth: .infinity).frame(height: 26)
-                .background(RoundedRectangle(cornerRadius: 6).fill(on ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.05)))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(on ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.08)))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
-    }
-}
-
-/// 一个指示灯是否放进状态栏
-private struct LightChip: View {
-    let name: String
-    @AppStorage private var on: Bool
-    init(name: String, key: String) { self.name = name; _on = AppStorage(wrappedValue: MenuBar.defaultOn(key), key) }
-    var body: some View { Chip(name: name, on: on) { on.toggle() } }
 }
 
 extension View {
@@ -284,7 +219,7 @@ extension Light {
         let n = m.shownNode(net.v2rayN?.currentKey), last = n.flatMap { m.latest($0.id) }
         let t = MenuBar.items(status: last?.status, delay: last?.delayMs, mbps: n.flatMap { m.speeds[$0.id]?.last?.mbps },
                               lights: zip(MenuBar.lights, Check.all(m, net, n)).filter { on($0.0.key) }.map { ($0.0.name, $0.1.check.light) }, isp: net.info.isp,
-                              showDelay: on(MenuBar.delayKey), showSpeed: on(MenuBar.speedKey), showISP: on(MenuBar.ispKey), update: Updater.shared.latest != nil)
+                              showDelay: on(MenuBar.delayKey), showSpeed: m.autoSpeed && on(MenuBar.speedKey), showISP: on(MenuBar.ispKey), update: Updater.shared.latest != nil)
         guard t != shown else { return }
         shown = t
         // 全都不显示时留一个图标，否则状态栏里就找不到它了
