@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage(MenuBar.delayKey) private var showDelay = true
     @AppStorage(MenuBar.speedKey) private var showSpeed = true
     @AppStorage(MenuBar.ispKey) private var showISP = true
+    @AppStorage(MainChart.key) private var chart = MainChart.day24.rawValue
     @AppStorage(Clarity.key) private var clarity = Clarity.standard.rawValue
 
     var body: some View {
@@ -31,6 +32,11 @@ struct SettingsView: View {
                         Chip(name: "运营商", on: showISP) { showISP.toggle() }
                     }
                     row("指示灯") { ForEach(MenuBar.lights, id: \.key) { LightChip(name: $0.name, key: $0.key) } }
+                }
+                section("主窗口") {
+                    row("延迟图") {
+                        ForEach(MainChart.allCases, id: \.rawValue) { c in Chip(name: c.name, on: MainChart(stored: chart) == c) { chart = c.rawValue } }
+                    }
                 }
                 section("悬浮窗") {
                     row("透明度") {

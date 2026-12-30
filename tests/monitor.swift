@@ -263,7 +263,7 @@ import Foundation
             func near(_ min: Double) -> Double? { Spark.nearest(dots, noon.addingTimeInterval(min * 60), within: 150)?.value }
             check("悬停取最近的点，太远算没有记录", near(-1) == 0 && near(0.8) == 1 && near(3) == 1 && near(10) == nil && near(31) == 30)
             func tip(_ min: Double, _ only: Bool) -> String { Spark.tip(dots, at: noon.addingTimeInterval(min * 60), gap: 150, unit: "ms", timeOnly: only, now: noon.addingTimeInterval(1800)) }
-            check("主窗口悬停显示时间和数值，悬浮窗只显示时间", tip(0, false) == "12:05  0 ms" && tip(10, false) == "12:15  没有记录" && tip(0, true) == "12:05" && tip(600, true) == "22:05")
+            check("主窗口悬停显示时间和数值，悬浮窗只显示时间", tip(0, false) == "12:05  0 ms" && tip(10, false) == "12:15  没有记录" && tip(600, false) == "22:05" && tip(0, true) == "12:05" && tip(600, true) == "22:05")
             func ver(_ s: String) -> String? { Updater.version(URL(string: "https://github.com/a/b/releases" + s)!) }
             check("从跳转地址取版本号", ver("/tag/v1.26") == "1.26" && ver("/tag/2.0.1") == "2.0.1" && ver("") == nil && ver("/latest") == nil && ver("/tag/nightly") == nil)
             check("版本比较", Updater.isNewer("1.10", than: "1.9") && Updater.isNewer("2", than: "1.99") && Updater.isNewer("1.26.1", than: "1.26") && !Updater.isNewer("1.26", than: "1.26.0") && !Updater.isNewer("1.25", than: "1.26") && !Updater.isNewer("1.26", than: ""))
@@ -281,6 +281,7 @@ import Foundation
             check("同时点两次只查一次，都等到结果", hits == 1 && !up.checking && up.latest == nil)
             let nw = MenuBar.items(status: nil, delay: nil, mbps: nil, lights: [], isp: "", showDelay: false, showSpeed: false, showISP: false, update: true)
             check("状态栏 NEW，其他项全关也显示", nw.map(\.top) == ["NEW"] && nw[0].highlight)
+            check("主窗口延迟图样式，默认 24 小时", MainChart(stored: "") == .day24 && MainChart(stored: "today") == .today && MainChart.allCases.count == 2)
             let cl = Clarity.allCases
             check("透明度五档，默认同以前，越往后越透", cl.count == 5 && Clarity.standard.blur == 0.7 && zip(cl, cl.dropFirst()).allSatisfy { $0.blur >= $1.blur } && cl.map(\.name).first == "不透明" && Clarity(stored: 0) == .medium && Clarity(stored: 5) == .highest)
             // v2rayN 刚打开：设置里 TUN 开着，但虚拟网卡还没建立（用一个本机不会有的网段模拟）

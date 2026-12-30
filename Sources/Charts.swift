@@ -76,9 +76,11 @@ struct Spark: View {
     var unit = ""
     /// 今天的图：上方加一行过去 7 天的分布，下方加时刻，已过去的时段加底色。横轴须为 today
     var risk: [RiskBin]?
+    /// 悬停只显示时间，不吸附到某次测量
+    var timeOnly = false
     @State private var hover: CGFloat?      // 鼠标所在的横坐标
 
-    private var stripHeight: CGFloat { risk == nil ? 0 : 14 }
+    private var stripHeight: CGFloat { risk == nil ? 0 : height / 2 }
     private var top: CGFloat { risk == nil ? 0 : stripHeight + 3 }
     private var labelHeight: CGFloat { risk == nil ? 0 : 10 }
 
@@ -107,10 +109,9 @@ struct Spark: View {
     /// 鼠标处的提示。timeOnly 只显示时间
     static func tip(_ points: [Point], at t: Date, gap: TimeInterval, unit: String, timeOnly: Bool, now: Date = Date()) -> String {
         if timeOnly { return clock(t, now) }
-        return nearest(points, t, within: gap).map { label($0, unit: unit, now: now) } ?? clock(t, now) + "  没有记录"
+        return nearest(points, t, within: gap).map { label($0, unit: unit, now: now) } ?? clock(t, now) + (t > now ? "" : "  没有记录")
     }
-    /// 悬停对应的点；今天的图只看时间，不吸附到某次测量
-    private func target(_ t: Date) -> Point? { risk == nil ? Self.nearest(points, t, within: gap) : nil }
+    private func target(_ t: Date) -> Point? { !timeOnly ? Self.nearest(points, t, within: gap) : nil }
 
     /// 把竖线合并成互不重叠的矩形，半透明的颜色才不会越叠越深
     static func bars(_ xs: [CGFloat], minWidth: CGFloat = 1.5) -> [(x: CGFloat, width: CGFloat)] {
@@ -157,7 +158,7 @@ struct Spark: View {
                 if let hover {
                     let t = axis.time(hover, g.size.width)
                     AboveAt(x: axis.x(target(t)?.time ?? t, g.size.width)) {
-                        Text(Self.tip(points, at: t, gap: gap, unit: unit, timeOnly: risk != nil)).font(.system(size: height < 30 ? 10 : 11, weight: .medium)).monospacedDigit().fixedSize()
+                        Text(Self.tip(points, at: t, gap: gap, unit: unit, timeOnly: timeOnly)).font(.system(size: height < 30 ? 10 : 11, weight: .medium)).monospacedDigit().fixedSize()
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: .windowBackgroundColor)))
                             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.2)))
@@ -234,18 +235,33 @@ private func measuredAt(_ s: Sample?) -> String {
     s.map { $0.time.formatted(date: Calendar.current.isDateInToday($0.time) ? .omitted : .abbreviated, time: .shortened) + " 测" } ?? "暂无数据"
 }
 
-/// 主窗口的延迟和下载速度：最近 24 小时，两张图时间区间一致。没开自动测速时只有延迟，铺满整行
+private let riskHelp = "\n上方一行：过去 7 天同一时刻，红色为断连、橙色为高延迟（250 ms 以上或没测到），越高越频繁"
+
+/// 主窗口延迟图的样式，在设置页选
+enum MainChart: String, CaseIterable {
+    case day24 = "24h", today
+    static let key = "mainChart"
+    init(stored: String) { self = MainChart(rawValue: stored) ?? .day24 }
+    var name: String { self == .day24 ? "最近 24 小时" : "今日 + 近 7 天分布" }
+}
+
+/// 主窗口的延迟和下载速度。延迟是最近 24 小时，或与悬浮窗相同的今日图；下载速度总是最近 24 小时。
+/// 没开自动测速时只有延迟，铺满整行
 struct NodeCharts: View {
     @ObservedObject var m: Monitor
     let node: Node
+    @AppStorage(MainChart.key) private var style = MainChart.day24.rawValue
     var body: some View {
         let axis = Spark.Axis.last24h(), h = (m.history[node.id] ?? []).filter { $0.time >= axis.start }
         if m.autoSpeed { FourToOne(spacing: 24) { delay(axis, h); speed(axis, h) } } else { delay(axis, h) }
     }
-    private func delay(_ axis: Spark.Axis, _ h: [Sample]) -> some View {
-        let text = "近 24 小时 " + summary(h.compactMap(\.delayMs))
-        return Metric(title: "延迟", value: m.latest(node.id)?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: text, help: text + delayHelp) {
-            Spark(points: Spark.points(h, \.delayMs, in: axis), axis: axis, color: .blue, height: 34, scale: Spark.delayHeight, guide: Check.slowMs, unit: "ms")
+    private func delay(_ last24h: Spark.Axis, _ all: [Sample]) -> some View {
+        let today = MainChart(stored: style) == .today, axis = today ? Spark.Axis.today() : last24h
+        let h = today ? all.filter { $0.time >= axis.start } : all
+        let text = (today ? "今日 " : "近 24 小时 ") + summary(h.compactMap(\.delayMs))
+        return Metric(title: "延迟", value: m.latest(node.id)?.delayMs.map { String(format: "%.0f", $0) } ?? "–", unit: "ms", detail: text, help: text + delayHelp + (today ? riskHelp : "")) {
+            Spark(points: Spark.points(h, \.delayMs, in: axis), axis: axis, color: .blue, height: today ? 40 : 34, scale: Spark.delayHeight, guide: Check.slowMs, unit: "ms",
+                  risk: today ? m.risks[node.serverKey] ?? RiskBin.empty : nil)
         }
     }
     private func speed(_ axis: Spark.Axis, _ h: [Sample]) -> some View {
@@ -282,12 +298,12 @@ struct TodayChart: View {
                     number("延迟", last?.delayMs.map { String(format: "%.0f", $0) } ?? "–", "ms")
                     if m.autoSpeed { number("下载", sp?.mbps.map { String(format: $0 >= 10 ? "%.0f" : "%.1f", $0) } ?? "–", "Mbps").help("最近一次 " + measuredAt(sp)) }
                 }.layoutPriority(2)
-                    .help("今日 " + summary(h.compactMap(\.delayMs)) + delayHelp + "\n上方一行：过去 7 天同一时刻，红色为断连、橙色为高延迟（250 ms 以上或没测到），越高越频繁")
+                    .help("今日 " + summary(h.compactMap(\.delayMs)) + delayHelp + riskHelp)
                 Spacer(minLength: 0)
                 if let e = last?.error, !e.isEmpty { Text(e).font(.system(size: 9)).help(e) }
             }
             Spark(points: Spark.points(h, \.delayMs, in: axis), axis: axis, color: .blue, height: 28, scale: Spark.delayHeight, guide: Check.slowMs, unit: "ms",
-                  risk: m.risks[node.serverKey] ?? RiskBin.empty)
+                  risk: m.risks[node.serverKey] ?? RiskBin.empty, timeOnly: true)
         }.lineLimit(1)
     }
 }
