@@ -25,6 +25,13 @@ func config(_ l: String) -> [String: Any]? {
     guard let d = try? VlessLink("vless://\(u)@a.com:443\(l)").xrayConfig(socksPort: 1, interface: "en9"), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
     return (o["outbounds"] as? [[String: Any]])?.first?["streamSettings"] as? [String: Any]
 }
+func settings(_ legacy: Bool) -> [String: Any]? {
+    guard let d = try? VlessLink("vless://\(u)@a.com:443?flow=xtls-rprx-vision").xrayConfig(socksPort: 1, interface: "en9", legacy: legacy), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+    return (o["outbounds"] as? [[String: Any]])?.first?["settings"] as? [String: Any]
+}
+let flat = settings(false), nest = (settings(true)?["vnext"] as? [[String: Any]])?.first, nu = (nest?["users"] as? [[String: Any]])?.first
+check("生成配置：新写法平铺，不含 vnext", flat?["address"] as? String == "a.com" && flat?["port"] as? Int == 443 && flat?["id"] as? String == u && flat?["flow"] as? String == "xtls-rprx-vision" && flat?["vnext"] == nil)
+check("生成配置：旧写法用 vnext", nest?["address"] as? String == "a.com" && nu?["id"] as? String == u && nu?["flow"] as? String == "xtls-rprx-vision" && settings(true)?["address"] == nil)
 check("生成配置：绑定网卡", (config("?type=ws&security=tls&path=%2Fa&host=x.com")?["sockopt"] as? [String: Any])?["interface"] as? String == "en9")
 check("生成配置：拒绝不支持的传输和加密", config("?type=kcpx") == nil && config("?security=what") == nil && (try? VlessLink("vmess://abc")) == nil && (try? VlessLink("vless://\(u)@a.com")) == nil)
 var q = Sample(); q.node = "a,\"b"; check("CSV 转义", q.csv.contains("\"a,\"\"b\""))

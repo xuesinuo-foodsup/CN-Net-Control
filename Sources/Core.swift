@@ -64,7 +64,8 @@ struct VlessLink {
     private func v(_ k: String) -> String? { let x = q[k]; return (x ?? "").isEmpty ? nil : x }
 
     /// 生成只含这个节点的 Xray 配置。所有出站都绑定物理网卡，不经过 v2rayN 的 TUN。
-    func xrayConfig(socksPort: Int, interface: String) throws -> Data {
+    /// legacy：旧版 Xray 的 VLESS 写法，见 XrayCore.legacy
+    func xrayConfig(socksPort: Int, interface: String, legacy: Bool = false) throws -> Data {
         var stream: [String: Any] = [:]
         let type = v("type") ?? "tcp"
         switch type {
@@ -105,9 +106,10 @@ struct VlessLink {
         default: throw AppError("暂不支持的加密方式：\(sec)")
         }
         stream["sockopt"] = ["interface": interface, "domainStrategy": "UseIPv4"]
-        // 用 vnext 这种老写法：各人 v2rayN 里的 Xray 新旧不一，新旧版本都认它
         var user: [String: Any] = ["id": id, "encryption": v("encryption") ?? "none"]
         if let f = v("flow") { user["flow"] = f }
+        let settings: [String: Any] = legacy ? ["vnext": [["address": host, "port": port, "users": [user]] as [String: Any]]]
+            : user.merging(["address": host, "port": port]) { a, _ in a }
 
         let cfg: [String: Any] = [
             "log": ["loglevel": "none", "access": "none"],
@@ -115,7 +117,7 @@ struct VlessLink {
             "inbounds": [["tag": "in", "listen": "127.0.0.1", "port": socksPort, "protocol": "socks",
                           "settings": ["udp": false]] as [String: Any]],
             "outbounds": [
-                ["tag": "proxy", "protocol": "vless", "settings": ["vnext": [["address": host, "port": port, "users": [user]] as [String: Any]]], "streamSettings": stream] as [String: Any],
+                ["tag": "proxy", "protocol": "vless", "settings": settings, "streamSettings": stream] as [String: Any],
                 ["tag": "direct", "protocol": "freedom",
                  "streamSettings": ["sockopt": ["interface": interface]]] as [String: Any],
             ],
@@ -284,12 +286,16 @@ final class XrayCore {
     /// 核心版本，如 26.11.9；读不到时为空。v2rayN 更新核心后文件会变，这时才重新读
     static func version() -> String {
         guard let b = binary else { return "" }
-        let m = (try? FileManager.default.attributesOfItem(atPath: b.path))?[.modificationDate] as? Date
-        let key = b.path + "|\(m?.timeIntervalSince1970 ?? 0)"
+        let key = fileKey(b)
         if let k = lock.withLock({ known }), k.key == key { return k.version }
         let v = readVersion(b)
         lock.withLock { known = (key, v) }
         return v
+    }
+    /// 路径加修改时间，v2rayN 更新核心后会变
+    private static func fileKey(_ b: URL) -> String {
+        let m = (try? FileManager.default.attributesOfItem(atPath: b.path))?[.modificationDate] as? Date
+        return b.path + "|\(m?.timeIntervalSince1970 ?? 0)"
     }
     private static func readVersion(_ b: URL) -> String {
         let p = Process(), o = Pipe()
@@ -298,6 +304,19 @@ final class XrayCore {
         guard (try? p.run()) != nil else { return "" }
         let t = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
         return parseVersion(t)
+    }
+    nonisolated(unsafe) private static var knownLegacy: (key: String, legacy: Bool)?
+    /// 这个核心要不要用旧写法。各人 v2rayN 里的 Xray 新旧不一：新版（26.12.22 起）删掉了 vnext，旧版（如 25.3.6）只认 vnext，
+    /// 中间的都认。所以拿一个虚构节点让核心自己检查，不靠版本号猜
+    static func legacy(_ b: URL) -> Bool {
+        let key = fileKey(b)
+        if let k = lock.withLock({ knownLegacy }), k.key == key { return k.legacy }
+        guard let l = try? VlessLink("vless://11111111-2222-3333-4444-555555555555@example.com:443?type=tcp"),
+              let new = try? l.xrayConfig(socksPort: 10000, interface: "en0"), let old = try? l.xrayConfig(socksPort: 10000, interface: "en0", legacy: true) else { return false }
+        func accepts(_ c: Data) -> Bool { do { return try check(b, c) == nil } catch { return false } }
+        let v = !accepts(new) && accepts(old)   // 都不接受时按新写法，报错信息更有用
+        lock.withLock { knownLegacy = (key, v) }
+        return v
     }
     static func parseVersion(_ t: String) -> String {
         let w = t.split(whereSeparator: \.isWhitespace)
@@ -310,9 +329,10 @@ final class XrayCore {
         guard let p = Net.freePort() else { throw AppError("找不到可用的本地端口") }
         port = p; self.interface = interface; self.link = link
         // 配置走标准输入，不把节点密钥写到临时文件
-        let cfg = try VlessLink(link).xrayConfig(socksPort: p, interface: interface)
+        let bin = try Self.found()
+        let cfg = try VlessLink(link).xrayConfig(socksPort: p, interface: interface, legacy: Self.legacy(bin))
         let stdin = Pipe()
-        proc.executableURL = try Self.found()
+        proc.executableURL = bin
         proc.arguments = ["run", "-c", "stdin:"]
         proc.standardInput = stdin
         proc.standardOutput = FileHandle.nullDevice
@@ -339,18 +359,22 @@ final class XrayCore {
     }
 
     static func validate(_ link: String) throws {
-        let cfg = try VlessLink(link).xrayConfig(socksPort: 10000, interface: Net.primaryInterface() ?? "en0")
+        let b = try found()
+        let cfg = try VlessLink(link).xrayConfig(socksPort: 10000, interface: Net.primaryInterface() ?? "en0", legacy: legacy(b))
+        if let e = try check(b, cfg) { throw AppError("Xray 不接受这个节点：" + e) }
+    }
+    /// 让核心检查配置，不启动。接受时返回 nil，不接受时返回原因
+    private static func check(_ b: URL, _ cfg: Data) throws -> String? {
         let p = Process(), i = Pipe(), o = Pipe()
-        p.executableURL = try found(); p.arguments = ["run", "-test", "-c", "stdin:"]
+        p.executableURL = b; p.arguments = ["run", "-test", "-c", "stdin:"]
         p.standardInput = i; p.standardOutput = o; p.standardError = o
         try p.run()
         try i.fileHandleForWriting.write(contentsOf: cfg); try i.fileHandleForWriting.close()
         let out = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         p.waitUntilExit()
-        if p.terminationStatus != 0 {
-            let last = out.split(separator: "\n").last.map(String.init) ?? ""
-            throw AppError("Xray 不接受这个节点：" + (last.components(separatedBy: " > ").last ?? last))
-        }
+        guard p.terminationStatus != 0 else { return nil }
+        let last = out.split(separator: "\n").last.map(String.init) ?? ""
+        return last.components(separatedBy: " > ").last ?? last
     }
 }
 

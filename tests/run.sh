@@ -1,5 +1,6 @@
 #!/bin/bash
 # tests/run.sh          全部测试：需要先在 App 里有两个节点，会真实联网
+# XRAY=路径 tests/run.sh  换一个 Xray 核心跑，用来确认新旧版本都能用
 # tests/run.sh offline  只跑离线部分：用虚构节点，不联网，不需要 Xray、v2rayN 和本机节点
 set -uo pipefail
 cd "$(dirname "$0")/.."
